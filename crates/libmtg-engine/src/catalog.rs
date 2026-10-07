@@ -1000,6 +1000,7 @@ impl CardDef {
     }
 
     pub fn is_land(&self) -> bool { matches!(self.kind, CardKind::Land(_)) }
+    pub fn is_basic(&self) -> bool { self.supertypes.contains(&Supertype::Basic) }
     pub fn is_creature(&self) -> bool { matches!(self.kind, CardKind::Creature(_)) }
     pub fn is_instant(&self) -> bool { matches!(self.kind, CardKind::Instant(_)) }
     #[allow(dead_code)]

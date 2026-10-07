@@ -2121,6 +2121,15 @@ impl SimState {
         })
     }
 
+    /// How many spells named `name` `who` has cast this game (read from the event log).
+    pub fn spell_cast_this_game(&self, who: PlayerId, name: &str) -> u32 {
+        self.event_log.count(crate::ir::event_log::Window::ThisGame, |e| {
+            matches!(&e.event, GameEvent::SpellCast { caster, card_id, .. }
+                if *caster == who
+                    && self.objects.get(card_id).map_or(false, |o| o.catalog_key == name))
+        }) as u32
+    }
+
     /// How many of `who`'s spells have been countered this game (any name) — i.e. how many
     /// opposing counters have been SPENT on us. Read from the event log. Lets the goldfish
     /// count redundancy/bait progress (each of our countered payoffs used one of their

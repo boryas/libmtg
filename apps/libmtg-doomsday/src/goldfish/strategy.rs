@@ -34,6 +34,11 @@ const FORCE_OF_WILL: &str = "Force of Will";
 /// Proactive protection: strip an opposing counter before we send (the discard side of the
 /// protection plan). We choose their most threatening card via `choose_for_effect`.
 const THOUGHTSEIZE: &str = "Thoughtseize";
+const FATAL_PUSH: &str = "Fatal Push";
+
+fn opp_of(who: PlayerId) -> PlayerId {
+    if who == PlayerId::Us { PlayerId::Opp } else { PlayerId::Us }
+}
 
 /// The cutoff turn past which a Doomsday is assumed too slow (Wastelanded / raced).
 /// The strategy plays to maximise `P(cast Doomsday by cutoff)`.
@@ -66,6 +71,13 @@ pub struct DDGoldfishStrategy {
     /// How many opposing counters we've proactively STRIPPED with Thoughtseize this game.
     /// Added to held reactive counters when judging whether the send is protected.
     strips_done: u32,
+    /// Cast Thoughtseize / Fatal Push whenever castable on a turn with no deterministic
+    /// send, before digging. Off = the pure goldfish pilot.
+    interact: bool,
+    /// Horizon for the keep/mull rule when it differs from the play `cutoff`.
+    mull_cutoff: Option<u32>,
+    /// Form of the first seven dealt, recorded for the STATS line.
+    form7: Option<super::mull::HandForm>,
     decisions: Vec<String>,
 }
 
@@ -86,6 +98,9 @@ impl DDGoldfishStrategy {
             car_enabled: false,
             play_mode: super::play_mode::PlayMode::default(),
             strips_done: 0,
+            interact: false,
+            mull_cutoff: None,
+            form7: None,
             decisions: Vec::new(),
         }
     }
@@ -99,6 +114,16 @@ impl DDGoldfishStrategy {
     /// Select the in-game play mode (how to trade send speed for a protected send).
     pub fn with_play_mode(mut self, mode: super::play_mode::PlayMode) -> Self {
         self.play_mode = mode;
+        self
+    }
+
+    pub fn with_interaction(mut self, on: bool) -> Self {
+        self.interact = on;
+        self
+    }
+
+    pub fn with_mull_cutoff(mut self, cutoff: u32) -> Self {
+        self.mull_cutoff = Some(cutoff.max(1));
         self
     }
 
@@ -739,6 +764,26 @@ impl Strategy for DDGoldfishStrategy {
             return LegalAction::Pass;
         }
 
+        // Interaction first on any turn without a deterministic send this turn: Fatal Push an
+        // opposing creature, else Thoughtseize. A send that is ready always goes first.
+        if self.interact
+            && recipe::deterministic_cast_turn(state, who, self.cutoff.max(1))
+                != Some(state.current_turn as u32)
+        {
+            let their_creature = state.permanents_of(opp_of(who))
+                .any(|p| state.def_of(p.id).map_or(false, |d| d.is_creature()));
+            if their_creature {
+                if let Some(a) = cast_named(state, legal, FATAL_PUSH) {
+                    self.dlog(format!("T{}: Fatal Push", state.current_turn));
+                    return a;
+                }
+            }
+            if let Some(a) = cast_named(state, legal, THOUGHTSEIZE) {
+                self.strips_done += 1;
+                self.dlog(format!("T{}: Thoughtseize", state.current_turn));
+                return a;
+            }
+        }
         // 0) Proactive protection: the AIMING modes (ProtectionOptimizing / OnlyProtected)
         //    strip an opposing counter with Thoughtseize — the discard half of the plan —
         //    before committing the payoff, when not yet protected and holding a payoff worth
@@ -846,7 +891,11 @@ impl Strategy for DDGoldfishStrategy {
         let p = recipe::p_send_by(state, who, self.cutoff);
         // The keep/mull decision is the selected mulligan mode's (Keep7 / Realistic /
         // Aggressive — see `super::mull`). `p` is computed only for the logging below.
-        let mull = super::mull::should_mulligan(self.mull_mode, state, who, self.cutoff, mulligans_taken);
+        if mulligans_taken == 0 {
+            self.form7 = Some(super::mull::hand_form(state, who));
+        }
+        let mull_cutoff = self.mull_cutoff.unwrap_or(self.cutoff);
+        let mull = super::mull::should_mulligan(self.mull_mode, state, who, mull_cutoff, mulligans_taken);
         if !mull {
             // Calibration probe: the kept hand's predicted P(cast by cutoff), to be
             // compared against the realized outcome (see `run_goldfish_calibration`).
@@ -857,8 +906,10 @@ impl Strategy for DDGoldfishStrategy {
             // Machine-readable per-game summary for the aggregate stats (mull level,
             // predicted P, and whether the opening hand already had a deterministic
             // line by the cutoff).
-            self.dlog(format!("STATS mull={} pred={:.4} det={}",
-                mulligans_taken, p, det.is_some() as u8));
+            let kept = super::mull::hand_form(state, who);
+            self.dlog(format!("STATS mull={} pred={:.4} det={} form7={} form={}",
+                mulligans_taken, p, det.is_some() as u8,
+                self.form7.unwrap_or(kept).label(), kept.label()));
         }
         self.dlog(format!("T0: mull#{} P(cast by {})={:.2} → {}",
             mulligans_taken, self.cutoff, p, if mull { "MULL" } else { "KEEP" }));

@@ -46,6 +46,8 @@ pub enum MullMode {
     Realistic,
     /// Keep only a deterministic Doomsday line by the cutoff (the fanatical race bar).
     Aggressive,
+    /// Keep only a deterministic line by the cutoff, down to five cards; keep any five.
+    Breakneck,
     /// The learned P(cast)-GBDT policy, raw-speed objective (the fastest mulligan).
     LearnedSpeed,
     /// The learned policy scoring P(cast) x resolve(resources): ties Aggressive on speed but keeps
@@ -63,6 +65,7 @@ impl MullMode {
         match s {
             "keep7" => MullMode::Keep7,
             "aggressive" => MullMode::Aggressive,
+            "breakneck" => MullMode::Breakneck,
             "learned-speed" | "learned_speed" => MullMode::LearnedSpeed,
             "learned-interactive" | "learned_interactive" => MullMode::LearnedInteractive,
             _ => MullMode::Realistic,
@@ -259,6 +262,74 @@ pub fn hand_signals(state: &SimState, who: PlayerId, cutoff: u32) -> HandSignals
     s
 }
 
+/// A coarse shape for an opening hand, for reporting form frequencies and per-form
+/// outcomes. Ordered fastest to worst; the first matching rule in [`hand_form`] wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HandForm {
+    /// Deterministic send on T1.
+    FastDd,
+    /// Deterministic send on T2 holding Doomsday.
+    QuickDd,
+    /// Deterministic send on T2 via a tutor (no Doomsday in hand).
+    QuickTutor,
+    /// Doomsday (or a tutor) in hand but no guaranteed line before T3.
+    SlowDd,
+    /// No payoff; two or more interaction/threat cards and a look.
+    Interactive,
+    /// No payoff; two or more deep looks.
+    Dig,
+    /// No real mana, flooded, or nothing to dig with.
+    Bad,
+}
+
+impl HandForm {
+    pub fn label(self) -> &'static str {
+        match self {
+            HandForm::FastDd => "fast-dd",
+            HandForm::QuickDd => "quick-dd",
+            HandForm::QuickTutor => "quick-tutor",
+            HandForm::SlowDd => "slow-dd",
+            HandForm::Interactive => "interactive",
+            HandForm::Dig => "dig",
+            HandForm::Bad => "bad",
+        }
+    }
+
+    pub fn from_label(s: &str) -> Option<HandForm> {
+        [HandForm::FastDd, HandForm::QuickDd, HandForm::QuickTutor, HandForm::SlowDd,
+         HandForm::Interactive, HandForm::Dig, HandForm::Bad]
+            .into_iter().find(|f| f.label() == s)
+    }
+}
+
+/// Classify `who`'s current hand. Deterministic turns come from the solver with a
+/// four-turn horizon; the rest reads [`hand_signals`] at that horizon.
+pub fn hand_form(state: &SimState, who: PlayerId) -> HandForm {
+    const HORIZON: u32 = 4;
+    let det = recipe::deterministic_send_turn(state, who, HORIZON);
+    let holds_dd = state.hand_of(who).any(|c| c.catalog_key == "Doomsday");
+    match det {
+        Some(1) => return HandForm::FastDd,
+        Some(2) if holds_dd => return HandForm::QuickDd,
+        Some(2) => return HandForm::QuickTutor,
+        _ => {}
+    }
+    let s = hand_signals(state, who, HORIZON);
+    if !s.mana_base() || s.lands >= 5 || (s.looks() == 0 && !s.has_dd) {
+        return HandForm::Bad;
+    }
+    if s.has_dd {
+        return HandForm::SlowDd;
+    }
+    if s.supporters >= 2 && s.looks() >= 1 {
+        return HandForm::Interactive;
+    }
+    if s.deep_looks >= 2 {
+        return HandForm::Dig;
+    }
+    HandForm::Bad
+}
+
 /// The "Realistic" keep decision at mulligan depth `mulligans_taken` — keep iff the best
 /// `7 − k` cards (named-air + excess lands bottomed) hold a viable plan. Returns true to
 /// KEEP; the always-keep-at-4 floor is applied by [`should_mulligan`]. The plans:
@@ -336,6 +407,9 @@ pub fn should_mulligan(
         MullMode::Keep7 => true,
         MullMode::Realistic => realistic_keep(&hand_signals(state, who, cutoff), mulligans_taken),
         MullMode::Aggressive => aggressive_keep(state, who, cutoff),
+        MullMode::Breakneck => {
+            mulligans_taken >= 2 || recipe::deterministic_send_turn(state, who, cutoff).is_some()
+        }
         MullMode::LearnedSpeed | MullMode::LearnedInteractive => unreachable!(),
     };
     !keep

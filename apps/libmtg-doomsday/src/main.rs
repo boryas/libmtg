@@ -31,6 +31,8 @@ enum MullArg {
     Realistic,
     /// High p_cast_by bar, loosening as you mulligan.
     Aggressive,
+    /// Deterministic line by the cutoff or mulligan, floor at five cards.
+    Breakneck,
     /// Learned P(cast)-GBDT policy, raw-speed objective (the fastest mulligan).
     LearnedSpeed,
     /// Learned policy scoring P(cast) x resolve(resources): same speed as Aggressive, more interaction.
@@ -43,6 +45,7 @@ impl From<MullArg> for MullMode {
             MullArg::Keep7 => MullMode::Keep7,
             MullArg::Realistic => MullMode::Realistic,
             MullArg::Aggressive => MullMode::Aggressive,
+            MullArg::Breakneck => MullMode::Breakneck,
             MullArg::LearnedSpeed => MullMode::LearnedSpeed,
             MullArg::LearnedInteractive => MullMode::LearnedInteractive,
         }

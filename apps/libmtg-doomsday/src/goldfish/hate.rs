@@ -24,6 +24,10 @@ const FANTASTICAR: &str = "The Fantasticar";
 const FORCE_OF_WILL: &str = "Force of Will";
 const DAZE: &str = "Daze";
 const THOUGHTSEIZE: &str = "Thoughtseize";
+const WASTELAND: &str = "Wasteland";
+/// Stand-in for a one-drop mana creature (Ignoble Hierarch is not in the catalog and the
+/// sim has no clock, so the body only matters as a Fatal Push target).
+const DORK: &str = "Delver of Secrets";
 /// Inert library filler. Must be a catalog card (every object needs a catalog entry) that
 /// is non-land, so the opponent never has mana it did not deliberately play and cannot pay
 /// our Daze's {1}. `HateBot` never casts non-kit cards, so the filler is never cast.
@@ -41,6 +45,12 @@ pub enum HateKit {
     /// Targeted discard (Thoughtseize): strips our most valuable card pre-send
     /// (`choose_for_effect` ranks by `opp_card_value`).
     Discard,
+    /// T1 Wasteland, fired at our first mana-producing nonbasic.
+    Wasteland,
+    /// T1 Swamp + Thoughtseize, T2 Wasteland.
+    DiscardThenWasteland,
+    /// T1 land + one-drop creature, then a Wasteland on each of T2 and T3.
+    DorkWasteland,
 }
 
 impl HateKit {
@@ -49,6 +59,9 @@ impl HateKit {
             "counter" | "force" | "fow" => HateKit::Counter,
             "soft" | "softcounter" | "daze" => HateKit::SoftCounter,
             "discard" | "thoughtseize" | "ts" => HateKit::Discard,
+            "wasteland" | "waste" => HateKit::Wasteland,
+            "ts-waste" | "discard-wasteland" => HateKit::DiscardThenWasteland,
+            "dork-waste" | "dork" => HateKit::DorkWasteland,
             _ => HateKit::Inert,
         }
     }
@@ -59,7 +72,15 @@ impl HateKit {
             HateKit::Counter => "counter",
             HateKit::SoftCounter => "soft-counter",
             HateKit::Discard => "discard",
+            HateKit::Wasteland => "wasteland",
+            HateKit::DiscardThenWasteland => "ts-then-waste",
+            HateKit::DorkWasteland => "dork+2waste",
         }
+    }
+
+    /// Does this kit proactively cast Thoughtseize on its own turn?
+    fn discards(self) -> bool {
+        matches!(self, HateKit::Discard | HateKit::DiscardThenWasteland)
     }
 
     /// Does this kit interact by countering our spells on the stack (vs a proactive strip)?
@@ -108,6 +129,13 @@ impl HateProfile {
                 h.extend(repeat(THOUGHTSEIZE, p));
                 Some(h)
             }
+            HateKit::Wasteland => Some(repeat(WASTELAND, p).collect()),
+            HateKit::DiscardThenWasteland => {
+                Some(vec!["Swamp".to_string(), THOUGHTSEIZE.to_string(), WASTELAND.to_string()])
+            }
+            HateKit::DorkWasteland => Some(vec![
+                "Island".to_string(), DORK.to_string(), WASTELAND.to_string(), WASTELAND.to_string(),
+            ]),
         }
     }
 
@@ -162,6 +190,50 @@ impl HateBot {
         // The car pop's enabling 4th noncreature spell (car in play, three casts made).
         let car_out = state.permanents_of(us).any(|p| p.catalog_key == FANTASTICAR);
         car_out && state.noncreature_casts_this_turn(us) >= 3
+    }
+
+    fn is_named(&self, state: &SimState, a: &LegalAction, name: &str) -> bool {
+        let id = match a {
+            LegalAction::LandDrop(id) => *id,
+            LegalAction::CastSpell { card_id, .. } => *card_id,
+            LegalAction::ActivateAbility { source_id, .. } => *source_id,
+            _ => return false,
+        };
+        state.objects.get(&id).map_or(false, |c| c.catalog_key == name)
+    }
+
+    fn cast_named(&self, state: &SimState, legal: &[LegalAction], name: &str) -> Option<LegalAction> {
+        legal.iter().find(|a| matches!(a, LegalAction::CastSpell { .. }) && self.is_named(state, a, name)).cloned()
+    }
+
+    /// Our Wasteland target: an opposing nonbasic that taps for mana. A fetch is never
+    /// worth it (it would be cracked in response), so with only fetches out we hold.
+    fn wasteland_target(&self, state: &SimState) -> Option<ObjId> {
+        let us = if self.player_id == PlayerId::Us { PlayerId::Opp } else { PlayerId::Us };
+        state.permanents_of(us)
+            .filter(|p| state.def_of(p.id).map_or(false, |d| {
+                d.is_land() && !d.is_basic() && !d.mana_abilities().is_empty()
+            }))
+            // Prefer the land tapping for the most colours (a dual over a utility land).
+            .max_by_key(|p| state.def_of(p.id).map_or(0, |d| {
+                d.mana_abilities().iter().map(|m| m.produces.len()).max().unwrap_or(0)
+            }))
+            .map(|p| p.id)
+    }
+
+    /// Fire a battlefield Wasteland at `wasteland_target`, gated by `use_prob`.
+    fn activate_wasteland(&mut self, state: &SimState, legal: &[LegalAction]) -> Option<LegalAction> {
+        let a = legal.iter()
+            .find(|a| matches!(a, LegalAction::ActivateAbility { .. }) && self.is_named(state, a, WASTELAND))?
+            .clone();
+        let target = self.wasteland_target(state)?;
+        if !self.roll() {
+            self.dlog(format!("T{}: hate holds Wasteland (use_prob)", state.current_turn));
+            return None;
+        }
+        let name = state.objects.get(&target).map_or("?", |c| c.catalog_key.as_str());
+        self.dlog(format!("T{}: hate Wastelands {}", state.current_turn, name));
+        Some(a)
     }
 
     /// NAP: counter the topmost opposing worth-countering spell (gated by `use_prob`).
@@ -226,10 +298,11 @@ impl Strategy for HateBot {
         if self.profile.kit == HateKit::Inert {
             return LegalAction::Pass;
         }
-        // Our turn (opp is NAP): counter our payoff on a non-empty stack.
+        // Our turn (opp is NAP): counter our payoff on a non-empty stack; with an empty
+        // stack, a Wasteland we already hold on the battlefield fires at our land.
         if who != ap {
             if state.stack.is_empty() {
-                return LegalAction::Pass;
+                return self.activate_wasteland(state, legal).unwrap_or(LegalAction::Pass);
             }
             if self.profile.kit.counters() {
                 return self.react_counter(state, legal);
@@ -245,24 +318,40 @@ impl Strategy for HateBot {
         if !in_main || !state.stack.is_empty() {
             return LegalAction::Pass;
         }
-        // 1) Make a land drop if we can (enables Daze's bounce / Thoughtseize's {B}).
-        for a in legal {
-            if matches!(a, LegalAction::LandDrop(_)) {
-                return a.clone();
-            }
+        // 1) Land drop: a mana land before a Wasteland, so the kit's spells come down first.
+        let drops: Vec<&LegalAction> =
+            legal.iter().filter(|a| matches!(a, LegalAction::LandDrop(_))).collect();
+        if let Some(a) = drops.iter().find(|a| !self.is_named(state, a, WASTELAND)).or(drops.first()) {
+            return (*a).clone();
         }
-        // 2) Discard kit: proactively cast Thoughtseize at us (gated by use_prob).
-        if self.profile.kit == HateKit::Discard && self.roll() {
-            for a in legal {
-                if let LegalAction::CastSpell { card_id, .. } = a {
-                    if state.objects.get(card_id).map_or(false, |c| c.catalog_key == THOUGHTSEIZE) {
-                        self.dlog(format!("T{}: hate casts Thoughtseize", state.current_turn));
-                        return a.clone();
-                    }
-                }
+        // 2) The kit's creature.
+        if let Some(a) = self.cast_named(state, legal, DORK) {
+            return a;
+        }
+        // 3) Thoughtseize at us (gated by use_prob).
+        if self.profile.kit.discards() && self.cast_named(state, legal, THOUGHTSEIZE).is_some() {
+            if self.roll() {
+                self.dlog(format!("T{}: hate casts Thoughtseize", state.current_turn));
+                return self.cast_named(state, legal, THOUGHTSEIZE).unwrap();
             }
+            self.dlog(format!("T{}: hate holds Thoughtseize (use_prob)", state.current_turn));
+        }
+        // 4) Wasteland (gated by use_prob).
+        if let Some(a) = self.activate_wasteland(state, legal) {
+            return a;
         }
         LegalAction::Pass
+    }
+
+    /// Wasteland's target is `wasteland_target` (never a fetch); everything else defaults.
+    fn choose_targets(&mut self, state: &SimState, _card_id: ObjId,
+                      legal: &[ObjId], spec: &TargetSpec) -> Vec<ObjId> {
+        if let Some(t) = self.wasteland_target(state) {
+            if legal.contains(&t) {
+                return vec![t];
+            }
+        }
+        pick_targets(spec, legal, state)
     }
 
     /// Force of Will / Daze pay their free alternative cost when the printed mana can't be

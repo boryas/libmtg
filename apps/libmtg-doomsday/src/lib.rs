@@ -44,6 +44,8 @@ pub use goldfish::{
 };
 pub use goldfish::{deterministic_send_report, run_goldfish_send, vroomsday_deck, SendReport};
 pub use goldfish::{run_goldfish_send_hate, HateBot, HateKit, HateProfile, PlayMode};
+pub use goldfish::{run_goldfish_case, CaseConfig};
+pub use goldfish::mull::HandForm;
 
 #[cfg(test)]
 mod tests;

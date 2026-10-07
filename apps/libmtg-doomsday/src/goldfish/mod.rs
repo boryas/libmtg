@@ -133,6 +133,16 @@ pub struct GoldfishStats {
     /// lost) — vs a plain fail where no payoff was ever presented. Only nonzero when playing
     /// through a `HateProfile` opponent; the "hate actually punished the send" signal.
     pub sent_but_countered: u32,
+    /// Sends where we held Force of Will / Force of Negation / Thoughtseize at resolution or
+    /// had cast a Thoughtseize earlier: the proxy for beating an opposing Endurance.
+    pub endurance_safe_sends: u32,
+    /// The same, keyed by the send's turn.
+    pub endurance_safe_by_turn: BTreeMap<u8, u32>,
+    /// Form (`mull::HandForm` label) of the first seven dealt → games.
+    pub form7: BTreeMap<String, u32>,
+    /// Form of the KEPT hand → games, and → games that sent by the cutoff.
+    pub form_kept: BTreeMap<String, u32>,
+    pub form_kept_sends: BTreeMap<String, u32>,
     /// A handful of sample games (the first few of the run) for flavor: the kept
     /// opening hand, mulligans taken, and the cast turn (or none = never cast).
     pub samples: Vec<SampleGame>,
@@ -184,6 +194,15 @@ impl GoldfishStats {
             .filter(|(&turn, _)| turn <= t)
             .map(|(_, &c)| c)
             .sum();
+        n as f64 / self.games as f64
+    }
+
+    /// Share of all games that sent by turn `t` AND pass the Endurance proxy.
+    pub fn endurance_safe_by(&self, t: u8) -> f64 {
+        if self.games == 0 {
+            return 0.0;
+        }
+        let n: u32 = self.endurance_safe_by_turn.iter().filter(|(&turn, _)| turn <= t).map(|(_, &c)| c).sum();
         n as f64 / self.games as f64
     }
 
@@ -269,6 +288,7 @@ fn run_goldfish_inner<F>(
     on_play: Option<bool>, // None = randomize 50/50 per game (the default)
     count_car: bool,       // also end the run on a Fantasticar pop (two-wincon mode)
     hate: Option<HateProfile>, // None = inert `AlwaysPass`; Some = scripted `HateBot` opponent
+    fixed_us_hand: Option<Vec<String>>, // Some = replay this opening 7 every game
 ) -> GoldfishStats
 where
     F: Fn() -> Box<dyn Strategy>,
@@ -307,9 +327,18 @@ where
             // by which the objective is judged. (`.max(1)` guards a degenerate 0.)
             max_turns: cutoff.max(1),
             on_play,
-            fixed_us_hand: None, fixed_opp_hand: fixed_opp_hand.clone(),
+            fixed_us_hand: fixed_us_hand.clone(), fixed_opp_hand: fixed_opp_hand.clone(),
         };
         let state = run_game(scenario, &mut rng);
+        if state.terminal {
+            let held = state.hand_of(PlayerId::Us).any(|c| {
+                matches!(c.catalog_key.as_str(), "Force of Will" | "Force of Negation" | "Thoughtseize")
+            });
+            if held || state.spell_cast_this_game(PlayerId::Us, "Thoughtseize") > 0 {
+                stats.endurance_safe_sends += 1;
+                *stats.endurance_safe_by_turn.entry(state.current_turn).or_insert(0) += 1;
+            }
+        }
         // Did we FIND a payoff (Doomsday / The Fantasticar reached hand or play) by the
         // cutoff, whether or not we sent? Non-library presence = drew or played it.
         let found_payoff = {
@@ -368,7 +397,12 @@ where
         }
         // Rich per-game stats from the strategy's machine-readable summary line:
         // "STATS mull=<k> pred=<p> det=<0|1>" (emitted only by the ASAP strategy).
-        if let Some((mull, pred, det)) = parse_stats_line(&state.decision_log) {
+        if let Some((mull, pred, det, form7, form)) = parse_stats_line(&state.decision_log) {
+            if let Some(f) = form7 { *stats.form7.entry(f).or_insert(0) += 1; }
+            if let Some(f) = form {
+                *stats.form_kept.entry(f.clone()).or_insert(0) += 1;
+                if cast_by_cutoff { *stats.form_kept_sends.entry(f).or_insert(0) += 1; }
+            }
             *stats.mull_count.entry(mull).or_insert(0) += 1;
             *stats.mull_pred_sum.entry(mull).or_insert(0.0) += pred;
             if cast_by_cutoff {
@@ -395,9 +429,9 @@ where
 }
 
 /// Parse the strategy's `STATS mull=<k> pred=<p> det=<0|1>` summary, if present.
-fn parse_stats_line(log: &[String]) -> Option<(u8, f64, bool)> {
+fn parse_stats_line(log: &[String]) -> Option<(u8, f64, bool, Option<String>, Option<String>)> {
     let line = log.iter().find(|l| l.starts_with("STATS "))?;
-    let (mut mull, mut pred, mut det) = (None, None, None);
+    let (mut mull, mut pred, mut det, mut form7, mut form) = (None, None, None, None, None);
     for tok in line.split_whitespace() {
         if let Some(v) = tok.strip_prefix("mull=") {
             mull = v.parse::<u8>().ok();
@@ -405,9 +439,13 @@ fn parse_stats_line(log: &[String]) -> Option<(u8, f64, bool)> {
             pred = v.parse::<f64>().ok();
         } else if let Some(v) = tok.strip_prefix("det=") {
             det = v.parse::<u8>().ok().map(|n| n != 0);
+        } else if let Some(v) = tok.strip_prefix("form7=") {
+            form7 = Some(v.to_string());
+        } else if let Some(v) = tok.strip_prefix("form=") {
+            form = Some(v.to_string());
         }
     }
-    Some((mull?, pred?, det?))
+    Some((mull?, pred?, det?, form7, form))
 }
 
 /// Run `games` goldfish simulations of `deck` (a `[(name, qty, board)]` list) and
@@ -430,6 +468,7 @@ pub fn run_goldfish(
         None, // randomized play/draw (default)
         false, // Doomsday-only
         None,  // inert opponent
+        None,
     )
 }
 
@@ -466,6 +505,7 @@ pub fn run_goldfish_asap_mode(
         on_play,
         false, // Doomsday-only (see run_goldfish_send for the two-wincon variant)
         None,  // inert opponent
+        None,
     )
 }
 
@@ -514,6 +554,47 @@ pub fn run_goldfish_send_hate(
         on_play,
         car,
         hate,
+        None,
+    )
+}
+
+/// Everything a goldfish run can vary, for the case-study runners.
+#[derive(Clone, Debug)]
+pub struct CaseConfig {
+    pub cutoff: u32,
+    pub mull: MullMode,
+    /// Keep/mull horizon when it differs from `cutoff`.
+    pub mull_cutoff: Option<u32>,
+    pub on_play: Option<bool>,
+    pub car: bool,
+    pub hate: Option<HateProfile>,
+    pub play: PlayMode,
+    pub interact: bool,
+    pub fixed_hand: Option<Vec<String>>,
+}
+
+pub fn run_goldfish_case(deck: &[(String, i32, String)], games: u32, cfg: &CaseConfig) -> GoldfishStats {
+    let c = cfg.clone();
+    run_goldfish_inner(
+        deck,
+        games,
+        DEFAULT_PROTECTION,
+        c.cutoff.min(u8::MAX as u32) as u8,
+        move || {
+            let mut s = DDGoldfishStrategy::with_mull_mode(c.cutoff, c.mull)
+                .with_car(c.car)
+                .with_play_mode(c.play)
+                .with_interaction(c.interact);
+            if let Some(mc) = c.mull_cutoff {
+                s = s.with_mull_cutoff(mc);
+            }
+            Box::new(s)
+        },
+        dd_goldfish_evaluator(),
+        c.on_play,
+        c.car,
+        c.hate,
+        c.fixed_hand,
     )
 }
 
@@ -967,6 +1048,7 @@ pub fn run_goldfish_baseline_aggro(
         None, // randomized play/draw (default)
         false, // Doomsday-only
         None,  // inert opponent
+        None,
     )
 }
 
