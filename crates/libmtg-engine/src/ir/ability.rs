@@ -232,6 +232,14 @@ pub enum EventPattern {
     Attacks {
         attacker_filter: Filter,
     },
+    /// A Class reaches a specific level (CR 716.2a). Matches
+    /// `GameEvent::ClassLevelChanged` with `new_level == level`; `obj_filter`
+    /// scopes which permanent (usually `ir_self()` for "when THIS Class becomes
+    /// level N"). Binds `triggered_obj` to the Class.
+    BecameLevel {
+        obj_filter: Filter,
+        level: u8,
+    },
     /// Creature blocks.
     Blocks {
         blocker_filter: Filter,

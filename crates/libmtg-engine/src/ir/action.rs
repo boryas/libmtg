@@ -184,6 +184,16 @@ pub enum Action {
         n: Expr,
     },
 
+    // ── class levels ───────────────────────────────────────────────────────
+    /// Raise `target`'s class level by one (CR 716.2a "this Class's level becomes
+    /// N"), then fire the newly-reached level's `on_become` (`ClassData.levels`) as
+    /// a triggered ability. Body of each sorcery-speed level-up ability
+    /// (`class_level_up_abilities`), whose `activation_condition` already pins the
+    /// current level to N-1, so a single +1 always lands on the intended level.
+    GainClassLevel {
+        target: Expr,
+    },
+
     // ── tap / untap ──────────────────────────────────────────────────────
     /// Tap a permanent. CR 701.20a. Universal primitive — used by direct
     /// effects ("tap target permanent"), replacement bodies that compose

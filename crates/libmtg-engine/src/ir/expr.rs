@@ -73,6 +73,12 @@ pub enum Expr {
     /// counters on him" (Kaito's animation condition).
     LoyaltyOf(Box<Expr>),        // i64
 
+    /// The class level of `obj` (CR 716.2b), as `i64` — 1 for any battlefield
+    /// permanent with no level (a non-Class, or a Class the turn it enters; CR
+    /// 716.2d), 0 off the battlefield. Read for the level-up gate `LevelOf(Source)
+    /// == N-1` (716.2a) and "as long as this Class is level N or greater" conditions.
+    LevelOf(Box<Expr>),          // i64
+
     // ── player projections ───────────────────────────────────────────────
     Life(Box<Expr>),             // i64
     HandSize(Box<Expr>),         // i64

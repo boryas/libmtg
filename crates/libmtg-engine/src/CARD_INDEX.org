@@ -488,6 +488,7 @@ Pattern: fires on ~EnteredStep { DeclareAttackers, active_player }~, gated by ~p
 |-------------------------------+-----------------------------------------|
 | Karakas                       | Legendary creature (either player's)    |
 | Brazen Borrower (Petty Theft) | Nonland permanent                       |
+| Boomerang Basics              | Nonland permanent (either player's)     |
 
 ** Discard (CR 701.8)
 
@@ -510,6 +511,7 @@ Pattern: fires on ~EnteredStep { DeclareAttackers, active_player }~, gated by ~p
 | Consider        | 1               | Simplified from "surveil 1, draw 1"                                        |
 | Clue Token      | 1               | IR ~AbilityKind::Activated~ + ~Action::Draw~; costs {2}, tap, sac          |
 | Mishra's Bauble | 1               | Delayed (next upkeep); tap + sac                                           |
+| Boomerang Basics | 1 (conditional) | IR ~IfThen~: draw iff ~Controller(target) == you~, then bounce            |
 
 ** Damage (CR 120)
 
@@ -582,7 +584,38 @@ Artifact subtype ~"Equipment"~ is stored in ~ArtifactData.subtypes~ and matched 
 |-------------------+--------------------+----------------------------------------------------------------------------------------|
 | Great Furnace     | Land + Artifact    | ~types.push(CardType::Artifact)~ after construction                                    |
 | Painter's Servant | Creature + Artifact | Same pattern                                                                          |
-| Urza's Saga       | Artifact only      | *Notable*: real card is Enchantment Land Saga; saga system not implemented             |
+| Urza's Saga       | Land + Artifact + Enchantment | *Notable*: on the real Saga machinery (~CardDef.chapters~ + lore counters); only chapter II's X/X Construct token is a no-op (token P/T gap) |
+
+* Class Cards (CR 716)
+
+Classes are a *subtype component*: a card is a Class iff ~CardDef.class~ is
+~Some(ClassData)~ (the level bars), the same way P/T lives in ~CreatureData~. The
+per-object *level* is a designation on ~BattlefieldState.class_level~ (CR 716.2b —
+*not* a counter), read via ~Expr::LevelOf~ (1 if unset, CR 716.2d).
+
+Distinct from Sagas by construction (CR keeps them separate): a Saga tracks progress
+with *lore counters* auto-incremented each precombat main and fires *triggered*
+chapter abilities; a Class tracks a *level designation* advanced by *player-activated*
+sorcery-speed level-up abilities and grants *static* level-gated abilities (CR 716.2a).
+
+Level-up is nothing special beyond firing an event: the "as long as this Class is level
+N or greater, it has [abilities]" clauses are *ordinary triggered abilities on the card,
+gated to the level* — no bespoke dispatch. A "when this becomes level N" ability is a
+~Triggered~ on ~EventPattern::BecameLevel~ (it watches the level-up event exactly like
+Orcish Bowmasters watches ~Draw~); a "whenever you …" ability is a normal trigger whose
+~condition~ reads ~LevelOf(Source) >= N~.
+
+| Piece               | Where                                                                                             |
+|---------------------+---------------------------------------------------------------------------------------------------|
+| Level bars          | ~ClassData.levels: Vec<ClassLevel { cost }>~ (bar-indexed: ~levels[0]~ → level 2) — costs only    |
+| Level-up ability    | ~class_level_up_abilities~ derives a sorcery ~Activated~ per bar, gated ~LevelOf(Source) == N-1~   |
+| Level advance       | ~Action::GainClassLevel~ → ~gain_class_level~: +1 level, then ~fire_event(ClassLevelChanged)~      |
+| "when becomes level N" | a ~Triggered~ on ~EventPattern::BecameLevel { obj_filter, level }~ (matches ~ClassLevelChanged~) |
+| "as long as level ≥ N" | an ordinary ability whose trigger ~condition~ / activation gate reads ~Expr::LevelOf(Source)~    |
+
+| Card                 | Levels                                                                                            |
+|----------------------+---------------------------------------------------------------------------------------------------|
+| Stormchaser's Talent | L1 (base, always-on): ETB create a 1/1 U/R Otter w/ prowess. {3}{U} L2: ~BecameLevel~ trigger returns *target* instant/sorcery from your GY. {5}{U} L3: ~SpellCast~ trigger gated ~LevelOf>=3~ creates an Otter per instant/sorcery cast. |
 
 * Abnormal Implementations Summary
 
@@ -605,7 +638,7 @@ Artifact subtype ~"Equipment"~ is stored in ~ArtifactData.subtypes~ and matched 
 
 | Card              | Pattern                                                   | Why unusual                                                                                       |
 |-------------------+-----------------------------------------------------------+---------------------------------------------------------------------------------------------------|
-| Urza's Saga       | Artifact not Enchantment Land Saga; chapter III faked as a sacrifice-self *activated* ability | Saga system absent: no lore counters, no chapter triggers (CR 715), no SBA-driven sac when lore-count > final chapter. The current stub is the wrong shape — sac is automatic per CR 715.4, not paid by the controller as activation cost. **Do not use as a model for cost migration.** Replace once saga machinery lands. |
+| Urza's Saga       | On the real Saga machinery: ~CardDef.chapters~ + ~CounterType::Lore~; lore added on entry and each precombat main (~add_lore_counter~), chapter N fires at lore N, SBA sacrifices at lore ≥ final chapter (CR 714.4) | Only gap: chapter II's X/X Construct token (needs Expr-based ~TokenSpec~ P/T). Chapters I (grant ~{T}: Add {C}~) and III (fetch {0}/{1}-MV artifact) are faithful. |
 | Hexing Squelcher  | Ward (~ir_ward~) granted to other creatures via ~CEMod::GrantAbility~ | First card to exercise IR Ward + IR CE-ability-granting (~granted_abilities~ + fire_triggers Part 5) |
 | Mistrise Village  | IR ~Action::GrantCEToNextSpellCast~ — latent, not a recompute-time CE | CR 611.2f spell-mod pattern: CE only exists once the qualifying spell is on the stack |
 | Painter's Servant | IR ~Static{AddColor(ChosenColor(Source))}~; ETB stores the color | ~ChosenColor~ reads ~etb_choice~ at recompute, so no closure CE                            |

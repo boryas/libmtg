@@ -481,7 +481,38 @@ pub struct ArtifactData {
 
 #[derive(Clone, Default)]
 pub struct EnchantmentData {
+    pub(crate) mana_cost: String,
     pub(crate) abilities: Vec<AbilityDef>,
+}
+
+/// Class subtype component (CR 716). Houses the data correlated with the Class
+/// subtype in one struct — its ordered level bars — the same way `CreatureData`
+/// houses P/T. A card is a Class iff `CardDef.class` is `Some`. The per-object
+/// *level* itself is a designation on `BattlefieldState.class_level` (CR 716.2b:
+/// a level is not a counter), read via `Expr::LevelOf`.
+///
+/// `levels` is 0-indexed by the *bar*, not the level number: `levels[0]` is the
+/// bar that raises the Class from level 1 to level 2, `levels[1]` from 2 to 3,
+/// etc. A base (level-1) Class with only always-on abilities has an empty
+/// `levels` and carries those abilities in `CardDef.abilities` (CR 716.3).
+#[derive(Clone)]
+pub struct ClassData {
+    pub(crate) levels: Vec<ClassLevel>,
+}
+
+/// One class level bar (CR 716.2a): "[cost]: Level N — [abilities]".
+///
+/// `cost` is the activation cost to advance *to* this level, paid via a normal
+/// sorcery-speed activated ability gated to `level == N-1` (see
+/// `class_level_up_abilities`); its body raises the level and fires
+/// `GameEvent::ClassLevelChanged`. The level's *abilities* are ordinary card
+/// abilities gated on level — a `Triggered` on `EventPattern::BecameLevel` for
+/// "when this becomes level N", or any ability whose condition reads
+/// `LevelOf(Source)` for "as long as this Class is level N or greater" — so they
+/// flow through the normal trigger/targeting/stack machinery, not a bespoke path.
+#[derive(Clone)]
+pub struct ClassLevel {
+    pub(crate) cost: crate::ir::ability::CostBody,
 }
 
 /// Build a ninjutsu activated ability (CR 702.49).
@@ -776,6 +807,10 @@ pub struct CardDef {
     /// effect, a triggered ability that fires as the Saga's lore count reaches N.
     /// Non-empty iff this card is a Saga; its length is the final chapter number.
     pub(crate) chapters: Vec<crate::ir::action::Action>,
+    /// Class subtype component (CR 716) — `Some` iff this card is a Class. Its
+    /// level bars drive the sorcery-speed level-up abilities and the per-level
+    /// "on become" effects. The level-1 base abilities live in `abilities`.
+    pub(crate) class: Option<ClassData>,
 }
 
 /// Factory that creates a `ContinuousInstance` for a specific game object.
@@ -972,7 +1007,8 @@ impl CardDef {
 
     pub fn mana_cost(&self) -> &str {
         match &self.kind {
-            CardKind::Land(_) | CardKind::Enchantment(_) => "",
+            CardKind::Land(_) => "",
+            CardKind::Enchantment(e) => &e.mana_cost,
             CardKind::Creature(c) => &c.mana_cost,
             CardKind::Artifact(a) => &a.mana_cost,
             CardKind::Instant(s) | CardKind::Sorcery(s) => &s.mana_cost,
@@ -1349,6 +1385,7 @@ impl CardDef {
             protection_from: vec![],
             abilities: vec![],
             chapters: vec![],
+            class: None,
         }
     }
 }

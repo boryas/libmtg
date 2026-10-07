@@ -8,3 +8,7 @@ decklist_cache/
 #   - the WotC Comprehensive Rules reference copy
 deploy.sh
 crates/libmtg-engine/src/MagicCompRules-20260227.txt
+
+# Local tooling config
+.claude/
+.mcp.json

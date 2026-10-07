@@ -161,7 +161,9 @@ impl CardRegistry {
             let set_idx = set_to_index[set_code];
             let cid = CardId::new(set_idx, collector_num);
             name_to_id.insert(name.to_string(), cid);
-            id_to_name.insert(cid, name.to_string());
+            // Aliases (a DFC back face) share the front face's id; the first entry
+            // for an id is its canonical name, so decoding yields the front face.
+            id_to_name.entry(cid).or_insert_with(|| name.to_string());
         }
 
         Self { set_to_index, index_to_set: set_codes, name_to_id, id_to_name }
@@ -1072,6 +1074,17 @@ mod tests {
         let id = reg.name_to_id("Dark Ritual").unwrap();
         let name = reg.id_to_name(id).unwrap();
         assert_eq!(name, "Dark Ritual");
+    }
+
+    #[test]
+    fn registry_alias_decodes_to_first_name() {
+        let reg = CardRegistry::from_entries(&[
+            ("Delver of Secrets",  "ISD", 11),
+            ("Insectile Aberration", "ISD", 11),
+        ]);
+        let front = reg.name_to_id("Delver of Secrets").unwrap();
+        assert_eq!(reg.name_to_id("Insectile Aberration").unwrap(), front);
+        assert_eq!(reg.id_to_name(front).unwrap(), "Delver of Secrets");
     }
 
     /// Canonicalize a snapshot for comparison after a multiset roundtrip:

@@ -265,6 +265,7 @@ fn all_cards() -> Vec<CardDef> {
         stock_up(),
         preordain(),
         ponder(),
+        boomerang_basics(),
         thoughtseize(),
         unearth(),
         hymn_to_tourach(),
@@ -275,6 +276,7 @@ fn all_cards() -> Vec<CardDef> {
         show_and_tell(),
         omniscience(),
         sneak_attack(),
+        stormchasers_talent(),
         // Creatures
         thassas_oracle(),
         jace_wielder_of_mysteries(),
@@ -320,6 +322,7 @@ fn all_cards() -> Vec<CardDef> {
         orc_army_token(),
         clue_token(),
         monk_token(),
+        otter_token(),
         phyrexian_germ_token(),
         fantasticar_construct_token(),
         mysterious_creature_token(),
@@ -2701,6 +2704,70 @@ fn ponder() -> CardDef {
     card
 }
 
+/// Boomerang Basics — {U} Sorcery — Lesson.
+/// "Return target nonland permanent to its owner's hand. If you controlled that
+/// permanent, draw a card."
+///
+/// Target nonland permanent via `TargetSpec::Union` of Actor+Opp battlefield
+/// nonland (same shape as Karakas / Phelia). The conditional draw reads control of
+/// the target *before* it leaves the battlefield — `Eq(Controller(target), you)` —
+/// then bounces it (Karakas' `Action::Move { to: Hand }`, `to_owner: None` = owner's
+/// hand). Evaluating the condition first keeps `Controller(target)` well-defined
+/// (the object is still a permanent); the end state (drawn-or-not, card in owner's
+/// hand) is identical to the printed "return, then draw" order.
+fn boomerang_basics() -> CardDef {
+    use crate::ir::ability::{Ability, AbilityKind, IrSpellMode};
+    use crate::ir::action::{Action, Who as IrWho};
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel};
+
+    let nonland = ir_not(ir_type(CardType::Land));
+    let target_spec = TargetSpec::Union(vec![
+        TargetSpec::ObjectInZone {
+            controller: Who::Actor, zone: ZoneId::Battlefield, filter: nonland.clone(),
+        },
+        TargetSpec::ObjectInZone {
+            controller: Who::Opp, zone: ZoneId::Battlefield, filter: nonland,
+        },
+    ]);
+
+    let mut card = simple("Boomerang Basics", CardKind::Sorcery(SpellData {
+        mana_cost: "U".to_string(),
+        subtypes: vec!["Lesson".to_string()],
+        modes: None,
+        ..Default::default()
+    }), parse_colors("U", false, false), None);
+
+    card.abilities = vec![Ability {
+        kind: AbilityKind::OnResolve {
+            modes: vec![IrSpellMode {
+                target_spec,
+                body: Action::Sequence(vec![
+                    // "If you controlled that permanent, draw a card." — read control
+                    // while the target is still on the battlefield, before the bounce.
+                    Action::IfThen {
+                        cond: Expr::Eq(
+                            Box::new(Expr::Controller(Box::new(Expr::Ctx(Ctx::Var("target"))))),
+                            Box::new(Expr::Ctx(Ctx::Controller)),
+                        ),
+                        then: Box::new(Action::Draw { who: IrWho::You, n: Expr::Num(1) }),
+                        else_: None,
+                    },
+                    // "Return target nonland permanent to its owner's hand."
+                    Action::Move {
+                        what: Expr::Ctx(Ctx::Var("target")),
+                        to: ZoneKindSel::Hand,
+                        to_owner: None,
+                        bind_as: None,
+                    },
+                ]),
+            }],
+        },
+        text: Some("Return target nonland permanent to its owner's hand. If you controlled that permanent, draw a card."),
+    }];
+    card
+}
+
 /// Target opponent discards a nonland card; you lose 2 life. CR 701.8, CR 702.1.
 fn thoughtseize() -> CardDef {
     use crate::ir::ability::{Ability, AbilityKind, IrSpellMode};
@@ -2729,11 +2796,12 @@ fn thoughtseize() -> CardDef {
                             )))),
                         },
                     },
-                    // Opponent discards a nonland card. (Random pick, as before.)
+                    // Opponent discards a nonland card that WE choose (CR: "You choose a
+                    // nonland card"). The executor routes the pick to the caster's strategy.
                     Action::Discard {
                         who: IrWho::Opponent,
                         count: Expr::Num(1),
-                        at_random: true,
+                        at_random: false,
                         filter: Some(ir_not(ir_type(CardType::Land))),
                     },
                     // You lose 2 life.
@@ -4630,6 +4698,166 @@ fn great_furnace() -> CardDef {
     def
 }
 
+/// Derive the sorcery-speed level-up activated abilities for a Class's level bars
+/// (CR 716.2a: "[cost]: Level N — …" ⇒ "[cost]: this Class's level becomes N.
+/// Activate only if this Class is level N-1 and only as a sorcery"). Bar `levels[i]`
+/// reaches level `i+2`; its body raises the level and fires that bar's `on_become`
+/// via `Action::GainClassLevel`. These are pushed onto the Class's `abilities`, so
+/// the normal activated-ability enumeration (and its strategy decision) drives
+/// leveling up — the engine never levels a Class on its own.
+fn class_level_up_abilities(class: &ClassData) -> Vec<crate::ir::ability::Ability> {
+    use crate::ir::ability::{Ability, AbilityKind};
+    use crate::ir::action::Action;
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel};
+    class.levels.iter().enumerate().map(|(i, bar)| {
+        let n = (i + 2) as i64; // the level this bar reaches
+        Ability {
+            kind: AbilityKind::Activated {
+                cost: bar.cost.clone(),
+                target_spec: TargetSpec::None,
+                choice_spec: None,
+                body: Action::GainClassLevel { target: Expr::Ctx(Ctx::Source) },
+                timing: ActivationTiming::Sorcery,
+                // "Activate only if this Class is level N-1" (CR 716.2a).
+                activation_condition: Some(Expr::Eq(
+                    Box::new(Expr::LevelOf(Box::new(Expr::Ctx(Ctx::Source)))),
+                    Box::new(Expr::Num(n - 1)),
+                )),
+                active_zone: ZoneKindSel::Battlefield,
+            },
+            text: None,
+        }
+    }).collect()
+}
+
+/// Stormchaser's Talent — {U} Enchantment — Class (CR 716).
+/// - Level 1 (base, always on, CR 716.3): "When this Class enters, create a 1/1 blue
+///   and red Otter creature token with prowess."
+/// - {3}{U}: Level 2 — "When this Class becomes level 2, return target instant or
+///   sorcery card from your graveyard to your hand."
+/// - {5}{U}: Level 3 — "Whenever you cast an instant or sorcery spell, create a 1/1
+///   blue and red Otter creature token with prowess."
+///
+/// Class machinery (CR 716.2a): `CardDef.class` holds the level bars' costs;
+/// `class_level_up_abilities` derives the sorcery-speed "level becomes N" activated
+/// abilities. The level-gated *abilities* ("as long as this Class is level N or
+/// greater, it has …") are ordinary triggers on the card, gated to the level — no
+/// bespoke dispatch:
+/// - ETB Otter (level 1, always on, CR 716.3) — a self ETB trigger.
+/// - L2 return — a `Triggered` on `EventPattern::BecameLevel { self, 2 }` with a
+///   real graveyard `target_spec` (CR "return *target* …"); the pattern's level is
+///   its gate, and it reacts to the level-up event like any other trigger.
+/// - L3 Otter-on-cast — a `Triggered` on `SpellCast`, its `condition` reading
+///   `LevelOf(Source) >= 3` (the "as long as level ≥ 3" static gate).
+fn stormchasers_talent() -> CardDef {
+    use crate::ir::ability::{Ability, AbilityKind, EventPattern, TriggerSpec};
+    use crate::ir::action::{Action, TokenSpec, Who as IrWho};
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel};
+
+    let instant_or_sorcery = || ir_or(ir_type(CardType::Instant), ir_type(CardType::Sorcery));
+    let make_otter = || Action::CreateToken {
+        who: IrWho::You,
+        spec: TokenSpec {
+            name: "Otter Token",
+            types: vec![CardType::Creature],
+            subtypes: vec!["Otter"],
+            colors: vec![Color::Blue, Color::Red],
+            power: Some(1),
+            toughness: Some(1),
+            keywords: vec![],
+        },
+        n: Expr::Num(1),
+        bind_as: None,
+    };
+    let you_cast = || Expr::Eq(
+        Box::new(Expr::Ctx(Ctx::Var("triggered_actor"))),
+        Box::new(Expr::Ctx(Ctx::Controller)),
+    );
+
+    // Level bars (CR 716.2a) — only the level-up costs; levels[0] → level 2.
+    let class = ClassData {
+        levels: vec![
+            ClassLevel { cost: ir_pay_mana_str("3U") },
+            ClassLevel { cost: ir_pay_mana_str("5U") },
+        ],
+    };
+
+    let mut card = simple(
+        "Stormchaser's Talent",
+        CardKind::Enchantment(EnchantmentData { mana_cost: "U".to_string(), ..Default::default() }),
+        parse_colors("U", false, false),
+        None,
+    );
+
+    // Level 1 (base, always on, CR 716.3): ETB create an Otter.
+    let etb_otter = Ability {
+        kind: AbilityKind::Triggered {
+            spec: TriggerSpec::When {
+                pattern: EventPattern::EntersZone {
+                    obj_filter: ir_self(),
+                    zone_kind: ZoneKindSel::Battlefield,
+                },
+                condition: None,
+            },
+            target_spec: TargetSpec::None,
+            body: make_otter(),
+            active_zone: ZoneKindSel::Battlefield,
+        },
+        text: Some("When Stormchaser's Talent enters, create a 1/1 blue and red Otter creature token with prowess."),
+    };
+    // Level 2: "When this Class becomes level 2, return target instant or sorcery
+    // card from your graveyard to your hand." A genuine targeted trigger.
+    let level_2_return = Ability {
+        kind: AbilityKind::Triggered {
+            spec: TriggerSpec::When {
+                pattern: EventPattern::BecameLevel { obj_filter: ir_self(), level: 2 },
+                condition: None,
+            },
+            target_spec: TargetSpec::ObjectInZone {
+                controller: Who::Actor,
+                zone: ZoneId::Graveyard,
+                filter: instant_or_sorcery(),
+            },
+            body: Action::Move {
+                what: Expr::Ctx(Ctx::Var("target")),
+                to: ZoneKindSel::Hand,
+                to_owner: None,
+                bind_as: None,
+            },
+            active_zone: ZoneKindSel::Battlefield,
+        },
+        text: Some("When Stormchaser's Talent becomes level 2, return target instant or sorcery card from your graveyard to your hand."),
+    };
+    // Level 3: "As long as this Class is level 3 or greater, whenever you cast an
+    // instant or sorcery spell, create a 1/1 blue and red Otter with prowess."
+    let level_3_otters = Ability {
+        kind: AbilityKind::Triggered {
+            spec: TriggerSpec::When {
+                pattern: EventPattern::SpellCast { spell_filter: instant_or_sorcery() },
+                condition: Some(Expr::And(
+                    Box::new(you_cast()),
+                    Box::new(Expr::Ge(
+                        Box::new(Expr::LevelOf(Box::new(Expr::Ctx(Ctx::Source)))),
+                        Box::new(Expr::Num(3)),
+                    )),
+                )),
+            },
+            target_spec: TargetSpec::None,
+            body: make_otter(),
+            active_zone: ZoneKindSel::Battlefield,
+        },
+        text: Some("As long as Stormchaser's Talent is level 3 or greater, whenever you cast an instant or sorcery spell, create a 1/1 blue and red Otter creature token with prowess."),
+    };
+
+    let mut abilities = vec![etb_otter, level_2_return, level_3_otters];
+    abilities.extend(class_level_up_abilities(&class));
+    card.class = Some(class);
+    card.abilities = abilities;
+    card
+}
+
 /// Front: Brazen Borrower — 3/1 flying creature for {1UU}.
 /// Back (adventure): Petty Theft — instant for {1U}, bounce a nonland permanent. CR 715.
 // ── Tokens ────────────────────────────────────────────────────────────────────
@@ -4716,6 +4944,50 @@ fn monk_token() -> CardDef {
             active_zone: ZoneKindSel::Battlefield,
         },
         text: Some("Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn."),
+    }];
+    card
+}
+
+/// 1/1 blue-and-red Otter creature token with prowess. Created by Stormchaser's
+/// Talent (on ETB and, once it's level 3, whenever you cast an instant/sorcery).
+/// Prowess is the same triggered-ability model as the Monk token (CR 702.108:
+/// "whenever you cast a noncreature spell, this creature gets +1/+1 until EOT").
+fn otter_token() -> CardDef {
+    use crate::ir::ability::{Ability, AbilityKind, EventPattern, TriggerSpec};
+    use crate::ir::action::{Action, Expiry as IrExpiry};
+    use crate::ir::ce::CEMod;
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel};
+    let mut data = CreatureData::new("", 1, 1);
+    data.creature_subtypes = vec!["Otter".into()];
+    let mut card = CardDef::new(
+        "Otter Token",
+        CardKind::Creature(data),
+        vec![Color::Blue, Color::Red],
+        None,
+        vec![], CardLayout::Normal, None,
+        vec![], vec![], vec![], vec![],
+    );
+    card.abilities = vec![Ability {
+        kind: AbilityKind::Triggered {
+            spec: TriggerSpec::When {
+                pattern: EventPattern::SpellCast {
+                    spell_filter: ir_not(ir_type(CardType::Creature)),
+                },
+                condition: Some(Expr::Eq(
+                    Box::new(Expr::Ctx(Ctx::Var("triggered_actor"))),
+                    Box::new(Expr::Ctx(Ctx::Controller)),
+                )),
+            },
+            target_spec: TargetSpec::None,
+            body: Action::ApplyCE {
+                target: Expr::Ctx(Ctx::Source),
+                mods: vec![CEMod::PumpPT(Expr::Num(1), Expr::Num(1))],
+                expiry: IrExpiry::EndOfTurn,
+            },
+            active_zone: ZoneKindSel::Battlefield,
+        },
+        text: Some("Prowess (Whenever you cast a noncreature spell, this creature gets +1/+1 until end of turn.)"),
     }];
     card
 }

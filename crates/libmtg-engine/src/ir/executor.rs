@@ -214,6 +214,12 @@ pub(crate) fn execute_mut(action: &Action, state: &mut SimState, env: &mut BindE
             ExecResult::Ok
         }
 
+        Action::GainClassLevel { target } => {
+            let id = expect_obj(eval_expr(target, state, env));
+            crate::gain_class_level(state, id, t);
+            ExecResult::Ok
+        }
+
         Action::Destroy { target } => {
             let id = expect_obj(eval_expr(target, state, env));
             destroy_one(id, state, t, actor);
@@ -520,13 +526,13 @@ pub(crate) fn execute_mut(action: &Action, state: &mut SimState, env: &mut BindE
             ExecResult::Ok
         }
 
-        Action::Discard { who, count, at_random: _, filter } => {
+        Action::Discard { who, count, at_random, filter } => {
             use rand::Rng;
-            let who = resolve_who(who, state, env, actor);
+            let discarder = resolve_who(who, state, env, actor);
             let n = expect_num(eval_expr(count, state, env)) as usize;
             for _ in 0..n {
                 let candidates: Vec<ObjId> = state
-                    .hand_of(who)
+                    .hand_of(discarder)
                     .map(|o| o.id)
                     .filter(|id| match filter {
                         Some(f) => matches(f, *id, state, env),
@@ -536,9 +542,18 @@ pub(crate) fn execute_mut(action: &Action, state: &mut SimState, env: &mut BindE
                 if candidates.is_empty() {
                     break;
                 }
-                let pick = state.rng.gen_range(0..candidates.len());
-                let id = candidates[pick];
-                change_zone(id, ZoneId::Graveyard, state, t, who);
+                let id = if *at_random {
+                    candidates[state.rng.gen_range(0..candidates.len())]
+                } else {
+                    // CR 701.8h: a "target player reveals … you choose a card … that player
+                    // discards it" effect (Thoughtseize) — the effect's CONTROLLER (`actor`,
+                    // the caster) picks which card the discarder loses, via its strategy.
+                    let src = env.source.unwrap_or(ObjId::UNSET);
+                    state
+                        .with_strategy(actor, |s, st| s.choose_for_effect(src, &candidates, st))
+                        .unwrap_or(candidates[0])
+                };
+                change_zone(id, ZoneId::Graveyard, state, t, discarder);
             }
             ExecResult::Ok
         }
@@ -1732,6 +1747,11 @@ pub(crate) fn eval_expr(expr: &Expr, state: &SimState, env: &BindEnv) -> Value {
             let o = expect_obj(eval_expr(e, state, env));
             Value::Num(state.permanent_bf(o).map_or(0, |bf| bf.loyalty) as i64)
         }
+        Expr::LevelOf(e) => {
+            // 0 off the battlefield; on it, the level (1 if unset, CR 716.2d).
+            let o = expect_obj(eval_expr(e, state, env));
+            Value::Num(state.permanent_bf(o).map_or(0, |bf| bf.class_level() as i64))
+        }
         Expr::Life(e) => {
             let p = expect_player(eval_expr(e, state, env));
             Value::Num(crate::SimState::life_of(state, p) as i64)
@@ -2275,6 +2295,19 @@ pub(crate) fn match_event_pattern(
             )
         }
 
+        EventPattern::BecameLevel { obj_filter, level } => {
+            let crate::GameEvent::ClassLevelChanged { id, new_level, .. } = event else {
+                return None;
+            };
+            if new_level != level {
+                return None;
+            }
+            if !matches(obj_filter, *id, state, env) {
+                return None;
+            }
+            Some(env.clone().with_var("triggered_obj", Value::Obj(*id)))
+        }
+
         EventPattern::And(ps) => {
             let mut e = env.clone();
             for p in ps {
@@ -2792,6 +2825,11 @@ fn walk_reads(expr: &Expr, out: &mut Vec<Axis>) {
         }
         // Loyalty is a counter (CR 306.5b); active player is global game state.
         Expr::LoyaltyOf(e) => {
+            out.push(Axis::Counters);
+            walk_reads(e, out);
+        }
+        Expr::LevelOf(e) => {
+            // Class level is a per-object battlefield designation, like loyalty.
             out.push(Axis::Counters);
             walk_reads(e, out);
         }

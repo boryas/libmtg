@@ -655,6 +655,170 @@
                 "Hymn should NOT reveal remaining cards");
     }
 
+    // ── Boomerang Basics ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_boomerang_basics_has_implementation() {
+        assert!(card_has_implementation(&catalog_card("Boomerang Basics")),
+                "Boomerang Basics must be castable, not an inert stub");
+    }
+
+    #[test]
+    fn test_boomerang_basics_bounces_own_permanent_and_draws() {
+        // "Return target nonland permanent to its owner's hand. If you controlled
+        // that permanent, draw a card." — bouncing your own permanent nets the draw.
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let mine = add_default_perm(&mut state, PlayerId::Us, "Boomerang Bear"); // 1/1 stub, nonland
+        add_library_card(&mut state, PlayerId::Us, "Island");
+        let hand_before = state.hand_size(PlayerId::Us);
+
+        let def = catalog_card("Boomerang Basics");
+        let (_spec, effect) = build_spell_effect(&def, PlayerId::Us, ObjId::UNSET, 0, 0);
+        effect.call(&mut state, 1, &[mine]);
+
+        assert!(state.permanent_bf(mine).is_none(), "target leaves the battlefield");
+        assert!(matches!(state.objects.get(&mine).unwrap().zone(), Some(Zone::Hand { .. })),
+                "target returns to its owner's hand");
+        // bounced permanent (+1) and the conditional draw (+1) → hand grows by 2.
+        assert_eq!(state.hand_size(PlayerId::Us), hand_before + 2,
+                   "controlling the bounced permanent draws a card");
+    }
+
+    #[test]
+    fn test_boomerang_basics_no_draw_on_opponents_permanent() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let theirs = add_default_perm(&mut state, PlayerId::Opp, "Boomerang Bear");
+        add_library_card(&mut state, PlayerId::Us, "Island");
+        let my_hand_before = state.hand_size(PlayerId::Us);
+        let opp_hand_before = state.hand_size(PlayerId::Opp);
+
+        let def = catalog_card("Boomerang Basics");
+        let (_spec, effect) = build_spell_effect(&def, PlayerId::Us, ObjId::UNSET, 0, 0);
+        effect.call(&mut state, 1, &[theirs]);
+
+        assert!(state.permanent_bf(theirs).is_none(), "opp permanent leaves the battlefield");
+        assert!(matches!(state.objects.get(&theirs).unwrap().zone(), Some(Zone::Hand { .. })),
+                "returns to its owner's (opponent's) hand");
+        assert_eq!(state.hand_size(PlayerId::Opp), opp_hand_before + 1, "opp reclaims the bounced card");
+        assert_eq!(state.hand_size(PlayerId::Us), my_hand_before,
+                   "no draw when you did not control the permanent");
+    }
+
+    // ── Stormchaser's Talent (Class / CR 716) ─────────────────────────────────
+
+    /// Count Us's Otter tokens on the battlefield.
+    fn otters_on_bf(state: &SimState) -> usize {
+        state.objects.values()
+            .filter(|o| o.catalog_key == "Otter Token"
+                && matches!(o.zone(), Some(Zone::Battlefield)))
+            .count()
+    }
+
+    /// Fire a `SpellCast` for an instant `name` cast by Us, then drain triggers.
+    fn cast_spell_event(state: &mut SimState, name: &str) {
+        let sid = state.alloc_id();
+        state.objects.insert(sid, GameObject {
+            id: sid,
+            catalog_key: name.to_string(),
+            owner: PlayerId::Us,
+            controller: PlayerId::Us,
+            is_token: false,
+            materialized: None,
+            counters: HashMap::new(),
+            ci_timestamp: 0,
+            role: ObjectRole::StackSpell(SpellState {
+                effect: None, chosen_targets: vec![], is_back_face: false,
+                costs_paid_ctx: CostsPaidCtx::default(),
+            }),
+        });
+        state.catalog.entry(name.to_string()).or_insert_with(|| catalog_card(name));
+        fire_event(
+            GameEvent::SpellCast { caster: PlayerId::Us, card_id: sid, mana_spent: true, alt_cost: false, x: 0, delved: Vec::new() },
+            state, 1, PlayerId::Us,
+        );
+        resolve_pending(state);
+        recompute(state);
+    }
+
+    /// Drain pending triggers, choosing legal targets — mirrors `push_triggers`.
+    fn resolve_pending(state: &mut SimState) {
+        for ctx in std::mem::take(&mut state.pending_triggers) {
+            let all = legal_targets(&ctx.target_spec, ctx.controller, ObjId(0), state);
+            let targets = pick_targets(&ctx.target_spec, &all, state);
+            ctx.effect.call(state, 1, &targets);
+        }
+    }
+
+    #[test]
+    fn test_stormchasers_talent_has_implementation() {
+        assert!(card_has_implementation(&catalog_card("Stormchaser's Talent")),
+                "Stormchaser's Talent must be castable, not an inert stub");
+    }
+
+    #[test]
+    fn test_stormchasers_talent_etb_makes_otter_at_level_1() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let id = add_hand_card(&mut state, PlayerId::Us, "Stormchaser's Talent");
+        // Enters the battlefield → base ETB trigger (CR 716.3).
+        change_zone(id, ZoneId::Battlefield, &mut state, 1, PlayerId::Us);
+        resolve_pending(&mut state);
+        assert_eq!(otters_on_bf(&state), 1, "ETB creates exactly one Otter token");
+        assert_eq!(state.permanent_bf(id).unwrap().class_level(), 1,
+                   "a Class enters at level 1 (CR 716.2d)");
+    }
+
+    #[test]
+    fn test_stormchasers_talent_level_2_returns_instant_from_graveyard() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let id = add_default_perm(&mut state, PlayerId::Us, "Stormchaser's Talent");
+        let bolt = add_graveyard_card(&mut state, PlayerId::Us, "Lightning Bolt"); // instant
+        let island = add_graveyard_card(&mut state, PlayerId::Us, "Island");       // land, ineligible
+
+        // Level up to 2 → fires ClassLevelChanged → the "becomes level 2" trigger
+        // (a real targeted trigger) resolves, choosing the only legal target.
+        gain_class_level(&mut state, id, 1);
+        resolve_pending(&mut state);
+
+        assert_eq!(state.permanent_bf(id).unwrap().class_level(), 2, "advanced one level");
+        assert!(matches!(state.objects.get(&bolt).unwrap().zone(), Some(Zone::Hand { .. })),
+                "the instant returns from the graveyard to hand");
+        assert_eq!(state.objects.get(&island).unwrap().zone(), Some(Zone::Graveyard),
+                   "a land is not an eligible target and stays in the graveyard");
+    }
+
+    #[test]
+    fn test_stormchasers_talent_level_3_cast_trigger_gated_on_level() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let id = add_default_perm(&mut state, PlayerId::Us, "Stormchaser's Talent");
+        add_graveyard_card(&mut state, PlayerId::Us, "Lightning Bolt"); // fodder for the L2 return
+        recompute(&mut state);
+
+        // Below level 3: casting an instant does nothing (L3's cast trigger is gated off).
+        let before = otters_on_bf(&state);
+        cast_spell_event(&mut state, "Lightning Bolt");
+        assert_eq!(otters_on_bf(&state), before, "no cast-trigger before level 3");
+
+        // Level 1 → 2 → 3 (one step at a time; the level is a designation, not skippable).
+        gain_class_level(&mut state, id, 1);
+        resolve_pending(&mut state);
+        assert_eq!(state.permanent_bf(id).unwrap().class_level(), 2, "reaches level 2 first");
+        gain_class_level(&mut state, id, 1);
+        resolve_pending(&mut state);
+        recompute(&mut state);
+        assert_eq!(state.permanent_bf(id).unwrap().class_level(), 3, "then level 3");
+
+        // At level 3: casting an instant creates an Otter.
+        let before3 = otters_on_bf(&state);
+        cast_spell_event(&mut state, "Lightning Bolt");
+        assert_eq!(otters_on_bf(&state), before3 + 1,
+                   "level 3 grants the whenever-you-cast Otter trigger");
+    }
+
     // ── Section 7: Ability Activation ─────────────────────────────────────────
     //
     // Phase 6: deleted `test_pay_activation_cost_{mana,life,sacrifice_self}`.

@@ -177,6 +177,27 @@ use predicates and ~ObjId~ s captured at factory time.
 Cards are defined in [[file:card_defs.rs][card_defs.rs]] using ~CardDef::new(...)~. The engine never references
 specific card names — it only calls the closures stored on the def.
 
+** Subtype components
+
+Data that is *correlated with a subtype* — not a whole card kind — lives in its own
+struct, attached as an optional component on ~CardDef~, rather than being smeared
+across generic fields. This keeps "everything that goes with subtype X" in one place,
+the way per-kind data (P/T in ~CreatureData~) already is.
+
+- ~CardDef.class: Option<ClassData>~ — Class cards (CR 716). ~ClassData~ holds the
+  ordered level bars' costs (~ClassLevel { cost }~); the per-object level is a
+  designation on ~BattlefieldState.class_level~, read via ~Expr::LevelOf~. Leveling up
+  (~Action::GainClassLevel~ → ~gain_class_level~) just raises the level and fires
+  ~GameEvent::ClassLevelChanged~; the level's abilities are ordinary card triggers gated
+  to the level (~EventPattern::BecameLevel~, or a ~LevelOf(Source) >= N~ condition), so
+  they reuse the normal trigger/target/stack path. See ~class_level_up_abilities~.
+- ~CardDef.chapters: Vec<Action>~ — Saga cards (CR 714), the pre-existing ad-hoc form
+  of the same idea (lore-counter stages). A candidate to regularize into a ~SagaData~
+  component alongside ~ClassData~ once a second Saga-shaped mechanic appears.
+
+A card *is* subtype X iff its component is present (~class.is_some()~ /
+~!chapters.is_empty()~), mirroring how kind data is matched.
+
 * Composition primitives
 
 Before adding a new variant or primitive, check whether the concept decomposes into

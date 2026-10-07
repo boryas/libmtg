@@ -197,6 +197,12 @@ pub struct BattlefieldState {
     /// Stun counters (CR 122.1d): "If a permanent with a stun counter on it would become
     /// untapped, instead remove a stun counter from it."
     pub(crate) stun_counters: u32,
+    /// Class level (CR 716.2b) — a *designation*, not a counter. 0 for a permanent
+    /// with no level (a non-Class, or a Class the moment it enters); read as 1 via
+    /// `class_level()` per CR 716.2d. Raised only by `Action::GainClassLevel`.
+    /// Battlefield-scoped like `loyalty`: a Class that leaves and re-enters is a new
+    /// object back at level 1 (CR 716.2b retains level only while it stays put).
+    class_level: u8,
 }
 
 impl BattlefieldState {
@@ -206,8 +212,18 @@ impl BattlefieldState {
             power_mod: 0, toughness_mod: 0, loyalty: 0, pw_activated_this_turn: false,
             attacking: false, unblocked: false, attack_target: None,
             active_face: 0, etb_choice: None, attached_to: None, stun_counters: 0,
+            class_level: 0,
         }
     }
+}
+
+impl BattlefieldState {
+    /// Class level (CR 716), read as 1 when unset (CR 716.2d: a permanent with no
+    /// level is treated as level 1). Non-Class permanents report 1 and never advance.
+    pub(crate) fn class_level(&self) -> u8 { self.class_level.max(1) }
+
+    /// Raise this permanent's class level to `n` (CR 716.2a "level becomes N").
+    pub(crate) fn set_class_level(&mut self, n: u8) { self.class_level = n; }
 }
 
 /// What kind of object this is — and, for objects that live in a zone, which
@@ -481,6 +497,11 @@ pub enum GameEvent {
     /// Logged centrally in `lose_life`. Read via `EventFilter::LifeLost` (e.g.
     /// Kaito 0 "draw for each opponent who lost life this turn").
     LifeLost { who: PlayerId, amount: i32 },
+    /// A Class's level became `new_level` (CR 716.2a). Fired by `gain_class_level`
+    /// after the level designation is raised, so "when this Class becomes level N"
+    /// triggered abilities (`EventPattern::BecameLevel`) react to it like any other
+    /// trigger. `controller` controls the Class.
+    ClassLevelChanged { id: ObjId, controller: PlayerId, new_level: u8 },
     // Future variants: DamageDealt, AbilityActivated, CounterChanged.
 }
 
@@ -2088,6 +2109,28 @@ impl SimState {
         }) as u32
     }
 
+    /// Whether `who` had a spell named `name` countered at any point THIS GAME (read from
+    /// the canonical event log — see `ir/event_log`, the same source as the per-turn spell
+    /// tally). Lets the goldfish classify a failed send as "sent-but-countered" (the
+    /// counter-war was lost) vs "never assembled".
+    pub fn spell_countered_this_game(&self, who: PlayerId, name: &str) -> bool {
+        self.event_log.any(crate::ir::event_log::Window::ThisGame, |e| {
+            matches!(&e.event, GameEvent::SpellBeingCountered { caster, card_id, .. }
+                if *caster == who
+                    && self.objects.get(card_id).map_or(false, |o| o.catalog_key == name))
+        })
+    }
+
+    /// How many of `who`'s spells have been countered this game (any name) — i.e. how many
+    /// opposing counters have been SPENT on us. Read from the event log. Lets the goldfish
+    /// count redundancy/bait progress (each of our countered payoffs used one of their
+    /// counters, so fewer remain to stop the next one).
+    pub fn spells_countered_this_game(&self, who: PlayerId) -> u32 {
+        self.event_log.count(crate::ir::event_log::Window::ThisGame, |e| {
+            matches!(&e.event, GameEvent::SpellBeingCountered { caster, .. } if *caster == who)
+        }) as u32
+    }
+
     fn life_of(&self, who: PlayerId) -> i32 {
         self.player(who).life
     }
@@ -3456,6 +3499,29 @@ fn add_lore_counter(state: &mut SimState, saga_id: ObjId, t: u8) {
     });
 }
 
+/// CR 716.2a: raise a Class's level by one and fire `GameEvent::ClassLevelChanged`.
+/// Called by `Action::GainClassLevel` when a sorcery-speed level-up ability resolves.
+/// That's all it does — "when this Class becomes level N" is an ordinary triggered
+/// ability (`EventPattern::BecameLevel`) that reacts to this event through the same
+/// `fire_triggers` → targeting → stack path as any other trigger (cf. Orcish
+/// Bowmasters on `Draw`). No bespoke effect dispatch, no per-level sacrifice.
+fn gain_class_level(state: &mut SimState, class_id: ObjId, t: u8) {
+    let (controller, new_level) = {
+        let Some(obj) = state.objects.get_mut(&class_id) else { return };
+        let ObjectRole::Battlefield(bf) = &mut obj.role else { return };
+        let new = bf.class_level() + 1; // class_level() reads 1 if unset (CR 716.2d)
+        bf.set_class_level(new);
+        (obj.controller, new)
+    };
+    if let Some(name) = state.permanent_name(class_id) {
+        state.log(t, controller, format!("{}: becomes level {}", name, new_level));
+    }
+    fire_event(
+        GameEvent::ClassLevelChanged { id: class_id, controller, new_level },
+        state, t, controller,
+    );
+}
+
 /// Check and apply all State-Based Actions (rule 704). Called before every priority grant.
 /// Runs in a loop until no SBA fires in a pass — the rules require repeated checking until stable.
 fn check_state_based_actions(
@@ -4469,6 +4535,11 @@ pub struct Scenario {
     /// no London bottom) — the rest of the deck is the shuffled library. For estimating
     /// a specific hand's P(win) by replaying it under many shuffles. `None` = deal normally.
     pub fixed_us_hand: Option<Vec<String>>,
+    /// `Some(cards)` forces OPP's opening 7 to exactly these catalog keys — same semantics
+    /// as `fixed_us_hand` (no mulligan, no London bottom). Used to rig a scripted "hate"
+    /// opponent's fixed kit (e.g. `["Force of Will", "Force of Will", ...]`). `None` = deal
+    /// normally.
+    pub fixed_opp_hand: Option<Vec<String>>,
 }
 
 /// Run one game to completion on the generic engine loop. Application-agnostic:
@@ -4478,6 +4549,7 @@ pub fn run_game(scenario: Scenario, rng: &mut impl Rng) -> SimState {
     let Scenario {
         us_label, opp_label, catalog, us_deck, opp_deck,
         us_strategy, opp_strategy, evaluate_card, objective, max_turns, on_play, fixed_us_hand,
+        fixed_opp_hand,
     } = scenario;
 
     let on_play = on_play.unwrap_or_else(|| rng.gen_bool(0.5));
@@ -4523,34 +4595,34 @@ pub fn run_game(scenario: Scenario, rng: &mut impl Rng) -> SimState {
 
     // Deal opening hands with mulligan decisions (London mulligan).
     let mut mulligans = [0u32; 2];
+    // Per-player forced opening hand (index 0 = Us, 1 = Opp), matching the loop order below.
+    let fixed_hands = [fixed_us_hand, fixed_opp_hand];
     for (i, who) in [PlayerId::Us, PlayerId::Opp].into_iter().enumerate() {
-        if who == PlayerId::Us {
-            if let Some(ref hand) = fixed_us_hand {
-                // Force US's opening 7 to exactly `hand`: move one library object per
-                // requested name into hand; no mulligan, no London bottom.
-                for name in hand {
-                    let id = state.player(PlayerId::Us).library_order.iter().copied().find(|&id| {
-                        state.objects.get(&id).map_or(false, |o| &o.catalog_key == name)
-                    });
-                    let id = id.unwrap_or_else(|| {
-                        // The decklist doesn't contain this card. Rather than silently drop it
-                        // (which would leave a < 7-card hand and quietly wrong stats), materialize
-                        // it into the library exactly as deck-build does, so the forced hand is
-                        // honored verbatim. The library still supplies the natural draws / tutor
-                        // targets from the decklist.
-                        let new_id = state.alloc_id();
-                        state.objects.insert(
-                            new_id,
-                            GameObject::new(new_id, name.clone(), PlayerId::Us),
-                        );
-                        state.player_mut(PlayerId::Us).library_order.push_back(new_id);
-                        new_id
-                    });
-                    state.set_card_zone(id, Zone::Hand { known: false });
-                }
-                state.player_mut(who).draws_this_turn = 0;
-                continue;
+        if let Some(ref hand) = fixed_hands[i] {
+            // Force `who`'s opening 7 to exactly `hand`: move one library object per
+            // requested name into hand; no mulligan, no London bottom.
+            for name in hand {
+                let id = state.player(who).library_order.iter().copied().find(|&id| {
+                    state.objects.get(&id).map_or(false, |o| &o.catalog_key == name)
+                });
+                let id = id.unwrap_or_else(|| {
+                    // The decklist doesn't contain this card. Rather than silently drop it
+                    // (which would leave a < 7-card hand and quietly wrong stats), materialize
+                    // it into the library exactly as deck-build does, so the forced hand is
+                    // honored verbatim. The library still supplies the natural draws / tutor
+                    // targets from the decklist.
+                    let new_id = state.alloc_id();
+                    state.objects.insert(
+                        new_id,
+                        GameObject::new(new_id, name.clone(), who),
+                    );
+                    state.player_mut(who).library_order.push_back(new_id);
+                    new_id
+                });
+                state.set_card_zone(id, Zone::Hand { known: false });
             }
+            state.player_mut(who).draws_this_turn = 0;
+            continue;
         }
         for _ in 0..7 { sim_draw(&mut state, who, 0, false); }
         loop {

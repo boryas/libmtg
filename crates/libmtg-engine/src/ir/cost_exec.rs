@@ -280,8 +280,14 @@ fn walk(
             Some(())
         }
 
-        Action::LoyaltyAdjust(_) => {
-            // Single-object effect against env.source — no decision.
+        Action::LoyaltyAdjust(n) => {
+            // No decision, but a legality gate (CR 606.3, 606.5): the source must be
+            // on the battlefield, must not have activated a loyalty ability this
+            // turn, and must hold at least -n loyalty for a negative cost.
+            let bf = state.permanent_bf(source)?;
+            if bf.pw_activated_this_turn || bf.loyalty + n < 0 {
+                return None;
+            }
             Some(())
         }
 
@@ -479,6 +485,7 @@ fn walk(
         | Action::RegisterContinuous { .. }
         | Action::SimultaneousPut { .. }
         | Action::NinjutsuEnter
+        | Action::GainClassLevel { .. }
         | Action::MayDo { .. } => Some(()),
     }
 }

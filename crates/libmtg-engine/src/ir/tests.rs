@@ -716,6 +716,7 @@ mod execute_parity {
                 etb_choice: None,
                 attached_to: None,
                 stun_counters: 0,
+                class_level: 0,
             });
         }
     }
@@ -1707,6 +1708,7 @@ mod cost_phase1 {
                 pw_activated_this_turn: false, attacking: false,
                 unblocked: false, attack_target: None, active_face: 0,
                 etb_choice: None, attached_to: None, stun_counters: 0,
+                class_level: 0,
             });
         }
     }
@@ -1795,6 +1797,28 @@ mod cost_phase1 {
             .with_source(pw);
         let _ = execute_mut(&Action::LoyaltyAdjust(1), &mut s, &mut env);
         assert_eq!(s.permanent_bf(pw).unwrap().loyalty, 4);
+    }
+
+    #[test]
+    fn loyalty_cost_schema_requires_enough_loyalty_and_one_activation_per_turn() {
+        let mut s = make_state();
+        let pw = insert_obj(&mut s, PlayerId::Us, make_creature("Walker", "{2}{U}", 0, 0));
+        put_on_bf(&mut s, pw);
+        s.permanent_bf_mut(pw).unwrap().loyalty = 2;
+
+        let ok = |s: &SimState, n: i32| {
+            crate::ir::cost_exec::build_schema(&Action::LoyaltyAdjust(n), s, PlayerId::Us, pw).is_some()
+        };
+        assert!(ok(&s, 2), "+2 at 2 loyalty is legal");
+        assert!(ok(&s, -2), "-2 at 2 loyalty is legal (goes to 0)");
+        assert!(!ok(&s, -3), "-3 at 2 loyalty is illegal (CR 606.5)");
+        assert!(!ok(&s, -7), "-7 at 2 loyalty is illegal (CR 606.5)");
+
+        s.permanent_bf_mut(pw).unwrap().loyalty = 7;
+        assert!(ok(&s, -7), "-7 at 7 loyalty is legal");
+
+        s.permanent_bf_mut(pw).unwrap().pw_activated_this_turn = true;
+        assert!(!ok(&s, 2), "second loyalty activation this turn is illegal (CR 606.3)");
     }
 
     // ── Replicate ──────────────────────────────────────────────────────────
