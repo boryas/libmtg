@@ -43,6 +43,7 @@ pub use goldfish::{
     DEFAULT_CUTOFF, DEFAULT_PROTECTION,
 };
 pub use goldfish::{deterministic_send_report, run_goldfish_send, vroomsday_deck, SendReport};
+pub use goldfish::{run_goldfish_send_hate, HateBot, HateKit, HateProfile, PlayMode};
 
 #[cfg(test)]
 mod tests;
@@ -116,7 +117,7 @@ pub fn simulate_game(
             objective: Box::new(DoomsdayResolvedObjective::default()),
             max_turns: 10,
             on_play: None,
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: None,
         },
         rng,
     )

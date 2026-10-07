@@ -21,6 +21,7 @@
 use std::cmp::Ordering;
 
 use libmtg_engine::*;
+use rand::{rngs::SmallRng, SeedableRng};
 
 use super::recipe::{self, CardRole};
 
@@ -30,6 +31,9 @@ const FANTASTICAR: &str = "The Fantasticar";
 /// purely for the cast-slot — the 4th noncreature spell that triggers the car pop.
 const DAZE: &str = "Daze";
 const FORCE_OF_WILL: &str = "Force of Will";
+/// Proactive protection: strip an opposing counter before we send (the discard side of the
+/// protection plan). We choose their most threatening card via `choose_for_effect`.
+const THOUGHTSEIZE: &str = "Thoughtseize";
 
 /// The cutoff turn past which a Doomsday is assumed too slow (Wastelanded / raced).
 /// The strategy plays to maximise `P(cast Doomsday by cutoff)`.
@@ -56,6 +60,12 @@ pub struct DDGoldfishStrategy {
     /// spells) whenever it can send strictly sooner than Doomsday. False = Doomsday-only
     /// baseline (the two-wincon-speedup comparison).
     car_enabled: bool,
+    /// How to trade send speed for a protected send (Unprotected / ProtectionOptimizing /
+    /// OnlyProtected). Unprotected = the historical send-ASAP behavior.
+    play_mode: super::play_mode::PlayMode,
+    /// How many opposing counters we've proactively STRIPPED with Thoughtseize this game.
+    /// Added to held reactive counters when judging whether the send is protected.
+    strips_done: u32,
     decisions: Vec<String>,
 }
 
@@ -74,6 +84,8 @@ impl DDGoldfishStrategy {
             pending_shuffle: false,
             compare: false,
             car_enabled: false,
+            play_mode: super::play_mode::PlayMode::default(),
+            strips_done: 0,
             decisions: Vec::new(),
         }
     }
@@ -82,6 +94,48 @@ impl DDGoldfishStrategy {
     pub fn with_car(mut self, on: bool) -> Self {
         self.car_enabled = on;
         self
+    }
+
+    /// Select the in-game play mode (how to trade send speed for a protected send).
+    pub fn with_play_mode(mut self, mode: super::play_mode::PlayMode) -> Self {
+        self.play_mode = mode;
+        self
+    }
+
+    /// Protected-mode counter-war: if the opponent has a spell on the stack aimed at one of
+    /// OUR stack objects (their counter targeting our Doomsday, or targeting our own counter
+    /// defending it), counter that spell with a counter of our own from `legal`. Returns the
+    /// cast action, or `None` if there is nothing to protect or no counter available.
+    fn protect_payoff(&mut self, state: &SimState, who: PlayerId,
+                      legal: &[LegalAction]) -> Option<LegalAction> {
+        let me = state.player_id(who);
+        // A throwaway RNG: `find_counter_in_legal(.., probabilistic=false)` never samples it
+        // (our counters are really in hand), so the seed is irrelevant.
+        let mut rng = SmallRng::seed_from_u64(0);
+        for idx in (0..state.stack.len()).rev() {
+            let id = state.stack[idx];
+            if state.stack_item_owner(id) == me { continue; } // one of ours
+            // Does this opposing spell target one of OUR objects on the stack?
+            let targets_ours = state.objects.get(&id).and_then(|c| c.spell()).map_or(false, |sp| {
+                sp.chosen_targets.iter().any(|&t| {
+                    state.stack.iter().any(|&s| s == t) && state.stack_item_owner(t) == me
+                })
+            });
+            if !targets_ours { continue; }
+            if let Some(a) = crate::strategy::find_counter_in_legal(state, who, id, legal, &mut rng, false) {
+                let name = if let LegalAction::CastSpell { card_id, .. } = &a {
+                    state.objects.get(card_id).map_or("?", |c| c.catalog_key.as_str()).to_string()
+                } else {
+                    "?".to_string()
+                };
+                self.dlog(format!("T{}: protect the send — counter {} with {}",
+                    state.current_turn,
+                    state.objects.get(&id).map_or("?", |c| c.catalog_key.as_str()),
+                    name));
+                return Some(a);
+            }
+        }
+        None
     }
 
     /// Like [`new`], but logs `DIFF …` at every selection decision where the
@@ -186,13 +240,38 @@ impl DDGoldfishStrategy {
     /// drawn next turn) or drawn into hand this turn (a dig). The unified objective (P of
     /// resolving Doomsday OR popping the car), so a revealed car / car fuel scores just
     /// like a Doomsday piece — this is what makes the deck dig toward and keep the car.
+    /// The objective a SELECTION (dig / keep / put-back / scry / Ponder) maximizes: raw
+    /// P(send) for the fast modes (Unprotected / Asap), but P(send) × P(hold protection) for
+    /// the AIMING modes — so their digs KEEP and seek protection (Force / Daze / Thoughtseize)
+    /// instead of shuffling it away. `extra_hand` = cards gained to hand now; `known_top` =
+    /// cards we'll draw off the top.
+    fn sel_obj(&self, state: &SimState, who: PlayerId,
+               extra_hand: &[&str], known_top: &[&str], immediate: bool) -> f64 {
+        if self.play_mode.aims_for_protection() {
+            recipe::p_resolved_send_by_full(state, who, extra_hand, known_top, immediate,
+                self.cutoff, recipe::assumed_opp_counters())
+        } else {
+            recipe::p_send_by_full(state, who, extra_hand, known_top, immediate, self.cutoff)
+        }
+    }
+
+    /// `Some(assumed counters)` for the AIMING modes (so recipe selections optimize the
+    /// PROTECTED send), `None` for the fast modes (raw P(send)).
+    fn protect_arg(&self) -> Option<u32> {
+        if self.play_mode.aims_for_protection() {
+            Some(recipe::assumed_opp_counters())
+        } else {
+            None
+        }
+    }
+
     fn candidate_p(&self, state: &SimState, id: ObjId, to_top: bool) -> f64 {
         let who = self.player_id;
         let key = state.objects.get(&id).map(|o| o.catalog_key.clone()).unwrap_or_default();
         if to_top {
-            recipe::p_send_by_with_known_top(state, who, &[key.as_str()], false, self.cutoff)
+            self.sel_obj(state, who, &[], &[key.as_str()], false)
         } else {
-            recipe::p_send_by_full(state, who, &[key.as_str()], &[], true, self.cutoff)
+            self.sel_obj(state, who, &[key.as_str()], &[], true)
         }
     }
 
@@ -284,6 +363,19 @@ fn payoff_rank(state: &SimState, who: PlayerId, id: ObjId) -> u8 {
         CardRole::Payoff => 2,
         CardRole::PayoffTutor => 1,
         _ => 0,
+    }
+}
+
+/// How much we want to STRIP a given opponent card with a Thoughtseize — their most
+/// threatening interaction first (a hard counter over a soft one over air).
+fn strip_priority(name: &str) -> u8 {
+    match name {
+        "Force of Will" => 5,
+        "Force of Negation" | "Counterspell" => 4,
+        "Daze" => 3,
+        "Spell Pierce" | "Flusterstorm" | "Mental Misstep" => 2,
+        "Thoughtseize" | "Duress" => 1, // strip their disruption if that's all there is
+        _ => 0,                          // air / lands-as-nonland won't appear (filter excludes lands)
     }
 }
 
@@ -567,6 +659,21 @@ impl Strategy for DDGoldfishStrategy {
     fn declare_attackers(&mut self, _state: &SimState) -> Vec<(ObjId, Option<ObjId>)> { Vec::new() }
     fn declare_blockers(&mut self, _state: &SimState) -> Vec<(ObjId, ObjId)> { Vec::new() }
 
+    /// Stack targets: Force of Will is `Who::Any`, so the default picker may pick our OWN
+    /// payoff and counter it ourselves. Prefer an opponent-owned stack spell; self-target
+    /// only when nothing opposing is there (the car self-counter that lands the 4th spell).
+    fn choose_targets(&mut self, state: &SimState, _card_id: ObjId,
+                      legal: &[ObjId], spec: &TargetSpec) -> Vec<ObjId> {
+        if let TargetSpec::ObjectInZone { zone: ZoneId::Stack, .. } = spec {
+            let me = state.player_id(self.player_id);
+            if let Some(&opp) = legal.iter().find(|&&id| state.stack_item_owner(id) != me) {
+                return vec![opp];
+            }
+            return legal.first().copied().into_iter().collect();
+        }
+        pick_targets(spec, legal, state)
+    }
+
     fn choose_action(&mut self, state: &SimState, ap: PlayerId,
                      legal: &[LegalAction]) -> LegalAction {
         let who = self.player_id;
@@ -578,12 +685,43 @@ impl Strategy for DDGoldfishStrategy {
             Some(TurnPosition::Phase(PhaseKind::PreCombatMain))
             | Some(TurnPosition::Phase(PhaseKind::PostCombatMain)));
         if !in_main { return LegalAction::Pass; }
-        // On a NON-EMPTY stack we hold priority for exactly one reason: to cast the
-        // self-counter that lands the FOURTH noncreature spell on our own held spell
-        // (car already in play, three casts made). That is the only line that responds
-        // to its own stack; every other window passes and lets the stack resolve.
+        // Should we hold the send this window to sculpt toward a PROTECTED send instead?
+        // When blocked we fall through to develop / dig toward protection.
+        //   - OnlyProtected: always, when unprotected (never go naked).
+        //   - ProtectionOptimizing: only when the solver says a protected send is likely
+        //     enough to be worth the tempo (p_protected_send_by ≥ the value threshold).
+        //   - Unprotected / Asap: never wait (they send the instant the naked send is ready;
+        //     Asap still protects reactively for free via `protect_payoff`).
+        let assumed = recipe::assumed_opp_counters();
+        // The opponent's counters that could still stop the send = the assumed suite minus
+        // the ones we've STRIPPED (Thoughtseize) and the ones they've already SPENT on us
+        // this game (each of our countered payoffs used one).
+        let opp_remaining = assumed
+            .saturating_sub(self.strips_done + state.spells_countered_this_game(who));
+        // We beat those remaining counters with reactive counters we hold PLUS REDUNDANCY —
+        // extra payoffs to bait: presenting K payoffs (this turn + next) forces a counter on
+        // each, so K−1 extras neutralize K−1 counters ("bait the Force with the first,
+        // resolve the second"). A second payoff is itself protection vs a limited counter suite.
+        let reactive = recipe::usable_protection(state, who);
+        let redundancy = recipe::redundant_payoffs(state, who).saturating_sub(1);
+        let protected = reactive + redundancy >= opp_remaining;
+        let block_send = !protected
+            && (self.play_mode.requires_protection()
+                || (self.play_mode.aims_for_protection()
+                    && recipe::p_protected_send_by(state, who, self.cutoff.max(1), assumed)
+                        >= recipe::protection_wait_threshold()));
+        if block_send {
+            self.dlog(format!("T{}: hold for a protected send (p_prot={:.2})",
+                state.current_turn,
+                recipe::p_protected_send_by(state, who, self.cutoff.max(1), assumed)));
+        }
+        // On a NON-EMPTY stack we hold priority for two possible reasons: (1) the car
+        // self-counter that lands the FOURTH noncreature spell on our own held spell, and
+        // (2) a protected-mode counter-war — countering the opponent's counter aimed at our
+        // payoff (or at our own counter defending it). Every other window passes.
         if !state.stack.is_empty() {
             if self.car_enabled
+                && !block_send
                 && state.permanents_of(who).any(|p| p.catalog_key == FANTASTICAR)
                 && state.noncreature_casts_this_turn(who) == 3
                 && recipe::can_pop_this_turn(state, who)
@@ -593,13 +731,37 @@ impl Strategy for DDGoldfishStrategy {
                     return a;
                 }
             }
+            if self.play_mode.wants_protection() {
+                if let Some(a) = self.protect_payoff(state, who, legal) {
+                    return a;
+                }
+            }
             return LegalAction::Pass;
         }
 
-        // 1) Cast Doomsday the instant it is castable.
-        if let Some(a) = cast_named(state, legal, DOOMSDAY) {
-            self.dlog(format!("T{}: cast Doomsday", state.current_turn));
-            return a;
+        // 0) Proactive protection: the AIMING modes (ProtectionOptimizing / OnlyProtected)
+        //    strip an opposing counter with Thoughtseize — the discard half of the plan —
+        //    before committing the payoff, when not yet protected and holding a payoff worth
+        //    protecting. (ASAP stays fast: it never spends tempo on a proactive strip; its
+        //    protection is only the free reactive counter-war.)
+        if self.play_mode.aims_for_protection()
+            && !protected
+            && state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY || c.catalog_key == FANTASTICAR)
+        {
+            if let Some(a) = cast_named(state, legal, THOUGHTSEIZE) {
+                self.strips_done += 1;
+                self.dlog(format!("T{}: Thoughtseize — strip an opposing counter ({}/{})",
+                    state.current_turn, self.strips_done, assumed));
+                return a;
+            }
+        }
+        // 1) Cast Doomsday the instant it is castable (unless a protected mode blocks the
+        //    naked send — then fall through to develop / dig toward protection).
+        if !block_send {
+            if let Some(a) = cast_named(state, legal, DOOMSDAY) {
+                self.dlog(format!("T{}: cast Doomsday", state.current_turn));
+                return a;
+            }
         }
         // 1b) Two-wincon: commit to The Fantasticar as a first-class plan when we hold a
         // car and Doomsday is NOT a ready, faster line (or the car is already in play).
@@ -607,7 +769,7 @@ impl Strategy for DDGoldfishStrategy {
         // conserving the pop fuel — so we do NOT gate on a deterministic car line already
         // existing; `pursue_car` digs until it assembles, then pops.
         let det = recipe::deterministic_cast_turn(state, who, self.cutoff.max(1));
-        if self.car_enabled {
+        if self.car_enabled && !block_send {
             let car = recipe::car_pop_turn(state, who, self.cutoff.max(1));
             let car_in_play = state.permanents_of(who).any(|p| p.catalog_key == FANTASTICAR);
             let car_in_hand = state.hand_of(who).any(|c| c.catalog_key == FANTASTICAR);
@@ -637,7 +799,7 @@ impl Strategy for DDGoldfishStrategy {
         }
         // 2) SETTLE vs GAMBLE — keyed on the solver's det-ttd / min-ttd (no thresholds).
         let mn = recipe::min_ttd(state, who, self.cutoff.max(1));
-        if det.is_some() {
+        if det.is_some() && !block_send {
             // A GUARANTEED line lands by the cutoff → SETTLE: execute it, and ONLY it.
             // We do NOT dig here — digging could spend a resource the line needs (e.g.
             // sac a petal to cantrip, then whiff and fail to cast). If there's nothing
@@ -669,9 +831,12 @@ impl Strategy for DDGoldfishStrategy {
             return a;
         }
         // 4) No by-cutoff line and nothing left to dig — follow a slower deterministic
-        //    line if one exists (better late than never).
-        if let Some(a) = follow_line(state, who, legal, FALLBACK_HORIZON) {
-            return a;
+        //    line if one exists (better late than never), unless a protected mode is still
+        //    refusing the naked send.
+        if !block_send {
+            if let Some(a) = follow_line(state, who, legal, FALLBACK_HORIZON) {
+                return a;
+            }
         }
         LegalAction::Pass
     }
@@ -725,7 +890,7 @@ impl Strategy for DDGoldfishStrategy {
         // Ponder offers a shuffle (a `MayDo` follows this `OrderTop`). The DIG line carries a
         // card-free reason plus a ` ‖ `-delimited list of per-card fate tokens (see/top/…) that
         // the UI renders as chips; keep the card names OUT of the reason (they're in the chips).
-        let (choice, p) = recipe::best_top_choice(state, who, &revealed, true, self.cutoff);
+        let (choice, p) = recipe::best_top_choice(state, who, &revealed, true, self.cutoff, self.protect_arg());
         match choice {
             recipe::TopChoice::Shuffle => {
                 self.pending_shuffle = true;
@@ -783,6 +948,13 @@ impl Strategy for DDGoldfishStrategy {
     fn choose_for_effect(&mut self, effect_id: ObjId, choices: &[ObjId], state: &SimState) -> Option<ObjId> {
         if choices.is_empty() { return None; }
         let who = self.player_id;
+        // Thoughtseize / targeted discard: the candidates are the OPPONENT's cards and WE
+        // choose which they lose — strip their most threatening interaction (a counter first).
+        if choices.iter().all(|&id| state.objects.get(&id).map_or(false, |o| o.owner != who)) {
+            return choices.iter().copied().max_by_key(|&id| {
+                strip_priority(state.objects.get(&id).map_or("", |o| o.catalog_key.as_str()))
+            });
+        }
         let src_def = state.def_of(effect_id)
             .or_else(|| state.objects.get(&effect_id).and_then(|o| state.catalog.get(&o.catalog_key)));
         let is_fetch = src_def.map_or(false, |d| d.abilities().iter().any(|a| a.is_fetch_ability()));
@@ -855,8 +1027,8 @@ impl Strategy for DDGoldfishStrategy {
     fn surveil_choice(&mut self, id: ObjId, state: &SimState) -> bool {
         let who = self.player_id;
         let Some(key) = state.objects.get(&id).map(|o| o.catalog_key.clone()) else { return false };
-        let keep_p = recipe::p_send_by_with_known_top(state, who, &[key.as_str()], true, self.cutoff);
-        let base_p = recipe::p_send_by(state, who, self.cutoff);
+        let keep_p = self.sel_obj(state, who, &[], &[key.as_str()], true);
+        let base_p = self.sel_obj(state, who, &[], &[], false);
         let principled_bin = keep_p < base_p; // a known keep worse than an unknown draw → bin
         // NOTE: this is the generic surveil handler — it fires for Consider AND for surveil
         // lands (Undercity Sewers), and isn't told which. So label it "surveil", not "Consider".
@@ -893,10 +1065,10 @@ impl Strategy for DDGoldfishStrategy {
             .filter_map(|&id| state.objects.get(&id).map(|o| (id, o.catalog_key.clone())))
             .collect();
         let mut best_keep: Vec<ObjId> = Vec::new();
-        let mut best_p = recipe::p_send_by(state, who, self.cutoff); // keep nothing on top
+        let mut best_p = self.sel_obj(state, who, &[], &[], false); // keep nothing on top
         for arrangement in ordered_subsets(&keyed) {
             let keys: Vec<&str> = arrangement.iter().map(|(_, k)| k.as_str()).collect();
-            let p = recipe::p_send_by_with_known_top(state, who, &keys, true, self.cutoff);
+            let p = self.sel_obj(state, who, &[], &keys, true);
             if p > best_p {
                 best_p = p;
                 best_keep = arrangement.iter().map(|(id, _)| *id).collect();

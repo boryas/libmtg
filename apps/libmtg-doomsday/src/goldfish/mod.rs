@@ -33,6 +33,15 @@ pub mod mull;
 mod learned_gen;
 pub mod learned_mull;
 
+/// A configurable scripted "hate" opponent for evaluating the pilot's play modes by
+/// playing through interaction. See [`hate::HateBot`].
+pub mod hate;
+
+/// The pluggable in-game play mode (Unprotected / ProtectionOptimizing / OnlyProtected).
+pub mod play_mode;
+
+pub use hate::{HateBot, HateKit, HateProfile};
+pub use play_mode::PlayMode;
 pub use mull::{should_mulligan, HandSignals, MullMode};
 pub use strategy::{DDGoldfishStrategy, DEFAULT_CUTOFF};
 
@@ -120,6 +129,10 @@ pub struct GoldfishStats {
     /// `dd_sends + car_sends == sends`; the split shows which wincon actually carried the deck.
     pub dd_sends: u32,
     pub car_sends: u32,
+    /// Failed games where we DID cast a Doomsday that got countered (the counter-war was
+    /// lost) — vs a plain fail where no payoff was ever presented. Only nonzero when playing
+    /// through a `HateProfile` opponent; the "hate actually punished the send" signal.
+    pub sent_but_countered: u32,
     /// A handful of sample games (the first few of the run) for flavor: the kept
     /// opening hand, mulligans taken, and the cast turn (or none = never cast).
     pub samples: Vec<SampleGame>,
@@ -255,13 +268,19 @@ fn run_goldfish_inner<F>(
     evaluator: Arc<dyn Fn(PlayerId, ObjId, &SimState) -> f64 + Send + Sync>,
     on_play: Option<bool>, // None = randomize 50/50 per game (the default)
     count_car: bool,       // also end the run on a Fantasticar pop (two-wincon mode)
+    hate: Option<HateProfile>, // None = inert `AlwaysPass`; Some = scripted `HateBot` opponent
 ) -> GoldfishStats
 where
     F: Fn() -> Box<dyn Strategy>,
 {
     let catalog = build_catalog();
-    // Inert opponent: enough basics that it never decks within the turn cap.
-    let opp_deck: Vec<(String, i32, String)> = vec![("Island".to_string(), 60, "main".to_string())];
+    // Opponent: inert by default (enough basics that it never decks within the turn cap);
+    // a scripted `HateBot` (rigged kit + inert non-land filler) when a hate profile is given.
+    let opp_deck: Vec<(String, i32, String)> = match &hate {
+        Some(p) => p.deck(),
+        None => vec![("Island".to_string(), 60, "main".to_string())],
+    };
+    let fixed_opp_hand: Option<Vec<String>> = hate.and_then(|p| p.fixed_hand());
     let mut rng = rand::rngs::SmallRng::from_entropy();
 
     let mut stats = GoldfishStats {
@@ -270,6 +289,10 @@ where
         ..Default::default()
     };
     for _ in 0..games {
+        let opp_strategy: Box<dyn Strategy> = match hate {
+            Some(p) => Box::new(HateBot::new(PlayerId::Opp, p)),
+            None => Box::new(AlwaysPass::new(PlayerId::Opp)),
+        };
         let scenario = Scenario {
             us_label: "doomsday".to_string(),
             opp_label: "goldfish".to_string(),
@@ -277,14 +300,14 @@ where
             us_deck: deck.to_vec(),
             opp_deck: opp_deck.clone(),
             us_strategy: make_us(),
-            opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
+            opp_strategy,
             evaluate_card: Arc::clone(&evaluator),
             objective: Box::new(GoldfishObjective { count_car }),
             // The cutoff IS the horizon: there is no reason to simulate past the turn
             // by which the objective is judged. (`.max(1)` guards a degenerate 0.)
             max_turns: cutoff.max(1),
             on_play,
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: fixed_opp_hand.clone(),
         };
         let state = run_game(scenario, &mut rng);
         // Did we FIND a payoff (Doomsday / The Fantasticar reached hand or play) by the
@@ -337,6 +360,11 @@ where
             *stats.protection.entry(prot).or_insert(0) += 1;
         } else {
             stats.fails += 1;
+            // Distinguish "the counter-war was lost" from "no payoff ever presented": a
+            // Doomsday we cast that got countered (read from the canonical event log).
+            if state.spell_countered_this_game(PlayerId::Us, "Doomsday") {
+                stats.sent_but_countered += 1;
+            }
         }
         // Rich per-game stats from the strategy's machine-readable summary line:
         // "STATS mull=<k> pred=<p> det=<0|1>" (emitted only by the ASAP strategy).
@@ -401,6 +429,7 @@ pub fn run_goldfish(
         evaluator,
         None, // randomized play/draw (default)
         false, // Doomsday-only
+        None,  // inert opponent
     )
 }
 
@@ -436,6 +465,7 @@ pub fn run_goldfish_asap_mode(
         dd_goldfish_evaluator(),
         on_play,
         false, // Doomsday-only (see run_goldfish_send for the two-wincon variant)
+        None,  // inert opponent
     )
 }
 
@@ -453,15 +483,37 @@ pub fn run_goldfish_send(
     on_play: Option<bool>,
     car: bool,
 ) -> GoldfishStats {
+    run_goldfish_send_hate(deck, games, protection, cutoff, mode, on_play, car, None, PlayMode::default())
+}
+
+/// Like [`run_goldfish_send`], but plays through a scripted [`HateProfile`] opponent
+/// (counters / discard) instead of the inert goldfish opponent, and drives an explicit
+/// [`PlayMode`] — the "play through hate" evaluation path. `hate = None` +
+/// `play = PlayMode::Unprotected` is identical to [`run_goldfish_send`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_goldfish_send_hate(
+    deck: &[(String, i32, String)],
+    games: u32,
+    protection: &[&str],
+    cutoff: u32,
+    mode: MullMode,
+    on_play: Option<bool>,
+    car: bool,
+    hate: Option<HateProfile>,
+    play: PlayMode,
+) -> GoldfishStats {
     run_goldfish_inner(
         deck,
         games,
         protection,
         cutoff.min(u8::MAX as u32) as u8,
-        move || Box::new(DDGoldfishStrategy::with_mull_mode(cutoff, mode).with_car(car)),
+        move || Box::new(
+            DDGoldfishStrategy::with_mull_mode(cutoff, mode).with_car(car).with_play_mode(play),
+        ),
         dd_goldfish_evaluator(),
         on_play,
         car,
+        hate,
     )
 }
 
@@ -505,7 +557,7 @@ pub fn run_goldfish_dump(deck: &[(String, i32, String)], games: u32, cutoff: u32
             objective: Box::new(GoldfishObjective::default()),
             max_turns: cutoff_u8,
             on_play: Some(true), // labels are on the play
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let hand = state.opening_hand_us.clone();
@@ -583,7 +635,7 @@ pub fn run_goldfish_fixed_hand(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: cutoff_u8,
             on_play: Some(on_play),
-            fixed_us_hand: Some(hand.to_vec()),
+            fixed_us_hand: Some(hand.to_vec()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         if state.terminal && state.current_turn <= cutoff_u8 {
@@ -623,7 +675,7 @@ pub fn run_goldfish_fixed_hand_ttd(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: horizon_u8,
             on_play: Some(on_play),
-            fixed_us_hand: Some(hand.to_vec()),
+            fixed_us_hand: Some(hand.to_vec()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         sum_ttd += if state.terminal && state.current_turn <= horizon_u8 {
@@ -664,7 +716,7 @@ pub fn run_goldfish_fixed_hand_resources(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: cutoff_u8,
             on_play: Some(on_play),
-            fixed_us_hand: Some(hand.to_vec()),
+            fixed_us_hand: Some(hand.to_vec()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         if state.terminal && state.current_turn <= cutoff_u8 {
@@ -746,7 +798,7 @@ pub fn run_goldfish_fixed_hand_report(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: horizon_u8,
             on_play: Some(on_play),
-            fixed_us_hand: Some(hand.to_vec()),
+            fixed_us_hand: Some(hand.to_vec()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let cast = state.terminal;
@@ -817,7 +869,7 @@ pub fn run_goldfish_fixed_hand_trace(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: cutoff_u8,
             on_play: Some(on_play),
-            fixed_us_hand: Some(hand.to_vec()),
+            fixed_us_hand: Some(hand.to_vec()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let win = state.terminal && state.current_turn <= cutoff_u8;
@@ -876,7 +928,7 @@ pub fn run_goldfish_compare(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: (cutoff.min(u8::MAX as u32) as u8).max(1),
             on_play: None,
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let outcome = if state.terminal {
@@ -914,6 +966,7 @@ pub fn run_goldfish_baseline_aggro(
         dd_card_evaluator(MatchupInfo::default()),
         None, // randomized play/draw (default)
         false, // Doomsday-only
+        None,  // inert opponent
     )
 }
 
@@ -948,7 +1001,7 @@ pub fn run_goldfish_calibration(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: (cutoff.min(u8::MAX as u32) as u8).max(1),
             on_play: None,
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let Some(pred) = state
@@ -1008,7 +1061,7 @@ pub fn run_goldfish_audit_det(
             objective: Box::new(GoldfishObjective::default()),
             max_turns: (cutoff.min(u8::MAX as u32) as u8).max(1),
             on_play: None,
-            fixed_us_hand: None,
+            fixed_us_hand: None, fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         let calib = state
@@ -1232,7 +1285,7 @@ mod tests {
             opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
             evaluate_card: dd_goldfish_evaluator(),
             objective: Box::new(GoldfishObjective { count_car: true }),
-            max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()),
+            max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         println!("\nhand: {:?}", hand);
@@ -1303,7 +1356,7 @@ mod tests {
                     opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
                     evaluate_card: dd_goldfish_evaluator(),
                     objective: Box::new(GoldfishObjective { count_car: true }),
-                    max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()),
+                    max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()), fixed_opp_hand: None,
                 };
                 let state = run_game(scenario, &mut rng);
                 if state.terminal && state.current_turn <= 3 { sends += 1; }
@@ -1432,7 +1485,7 @@ mod tests {
             opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
             evaluate_card: dd_goldfish_evaluator(),
             objective: Box::new(GoldfishObjective { count_car: true }),
-            max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()),
+            max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()), fixed_opp_hand: None,
         };
         let state = run_game(scenario, &mut rng);
         assert!(state.terminal && state.current_turn == 1,
@@ -1469,7 +1522,7 @@ mod tests {
                 opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
                 evaluate_card: dd_goldfish_evaluator(),
                 objective: Box::new(GoldfishObjective { count_car: true }),
-                max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()),
+                max_turns: 3, on_play: Some(true), fixed_us_hand: Some(hand.clone()), fixed_opp_hand: None,
             };
             let state = run_game(scenario, &mut rng);
             let car_via = state.objects.values().any(|o| o.catalog_key == "Fantasticar Construct");
@@ -1531,7 +1584,7 @@ mod tests {
                 opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
                 evaluate_card: dd_goldfish_evaluator(),
                 objective: Box::new(GoldfishObjective { count_car: true }),
-                max_turns: 3, on_play: Some(true), fixed_us_hand: None,
+                max_turns: 3, on_play: Some(true), fixed_us_hand: None, fixed_opp_hand: None,
             };
             let state = run_game(scenario, &mut rng);
             let car_fired = state.objects.values().any(|o| o.catalog_key == "Fantasticar Construct");
@@ -1592,7 +1645,7 @@ mod tests {
                 opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
                 evaluate_card: dd_goldfish_evaluator(),
                 objective: Box::new(GoldfishObjective { count_car: true }),
-                max_turns: 3, on_play: Some(true), fixed_us_hand: None,
+                max_turns: 3, on_play: Some(true), fixed_us_hand: None, fixed_opp_hand: None,
             };
             let state = run_game(scenario, &mut rng);
             let via_car = state.objects.values().any(|o| o.catalog_key == "Fantasticar Construct");
@@ -1677,6 +1730,58 @@ mod tests {
         let car = run_goldfish_send(&deck, 300, DEFAULT_PROTECTION, 4, MullMode::Keep7, Some(true), true);
         assert_eq!(dd.successes(), 0, "no Doomsday in the deck → DD-only pilot can't send");
         assert!(car.successes() > 0, "two-wincon pilot should pop the car at least sometimes");
+    }
+
+    #[test]
+    fn hate_counter_kit_cuts_the_naked_send_rate() {
+        // A Force-of-Will opponent (always has it, always fires) must strictly reduce the
+        // Unprotected pilot's send rate vs the inert opponent: it counters our Doomsday and
+        // the car's pop-enabling 4th noncreature spell.
+        let deck = vroomsday_deck();
+        let inert = run_goldfish_send(&deck, 400, DEFAULT_PROTECTION, 4, MullMode::Realistic, Some(true), true);
+        let hate = run_goldfish_send_hate(
+            &deck, 400, DEFAULT_PROTECTION, 4, MullMode::Realistic, Some(true), true,
+            Some(HateProfile::new(HateKit::Counter, 1.0, 2)), PlayMode::Unprotected,
+        );
+        assert!(
+            hate.successes() < inert.successes(),
+            "counter-hate should cut the naked send rate: inert={} hate={}",
+            inert.successes(), hate.successes(),
+        );
+        assert_eq!(inert.sent_but_countered, 0, "inert opponent never counters anything");
+        assert!(
+            hate.sent_but_countered > 0,
+            "counter-hate should have countered at least one Doomsday (sent-but-countered)",
+        );
+    }
+
+    #[test]
+    fn play_modes_differ_vs_counter_hate() {
+        // Against a Force-of-Will opponent (always has 1, always fires), the three play modes
+        // should behave distinctly: Unprotected sends naked and eats counters; OnlyProtected
+        // refuses the naked send (far fewer sent-but-countered); ProtectionOptimizing fights back.
+        let deck = vroomsday_deck();
+        let g = 400;
+        let hate = Some(HateProfile::new(HateKit::Counter, 1.0, 1));
+        let run = |play| run_goldfish_send_hate(
+            &deck, g, DEFAULT_PROTECTION, 4, MullMode::Realistic, Some(true), true, hate, play);
+        let unprot = run(PlayMode::Unprotected);
+        let prot = run(PlayMode::ProtectionOptimizing);
+        let only = run(PlayMode::OnlyProtected);
+        println!(
+            "vs Counter(1.0,1): unprot sends={} countered={} | prot sends={} countered={} | only sends={} countered={}",
+            unprot.successes(), unprot.sent_but_countered,
+            prot.successes(), prot.sent_but_countered,
+            only.successes(), only.sent_but_countered,
+        );
+        // OnlyProtected must not throw payoffs into open counters the way Unprotected does.
+        assert!(
+            only.sent_but_countered < unprot.sent_but_countered,
+            "OnlyProtected should be countered far less than Unprotected: unprot={} only={}",
+            unprot.sent_but_countered, only.sent_but_countered,
+        );
+        // It still lands protected sends sometimes (it isn't just refusing to ever go).
+        assert!(only.successes() > 0, "OnlyProtected should still land protected sends");
     }
 
     #[test]

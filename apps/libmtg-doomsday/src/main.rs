@@ -6,8 +6,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use libmtg_doomsday::{
-    run_goldfish, run_goldfish_asap_mode, sample_doomsday_deck, GoldfishStats, MullMode,
-    DEFAULT_CUTOFF, DEFAULT_PROTECTION,
+    run_goldfish, run_goldfish_asap_mode, run_goldfish_send_hate, sample_doomsday_deck,
+    vroomsday_deck, GoldfishStats, HateKit, HateProfile, MullMode, PlayMode, DEFAULT_CUTOFF,
+    DEFAULT_PROTECTION,
 };
 use libmtg_engine::{build_catalog, warn_unimplemented_cards};
 
@@ -48,6 +49,56 @@ impl From<MullArg> for MullMode {
     }
 }
 
+/// In-game play mode for the cast-ASAP pilot: how to trade send speed for a protected send.
+#[derive(Clone, Copy, ValueEnum)]
+enum PlayArg {
+    /// Dumb baseline: send ASAP, never interact (no reaction, no protection).
+    Unprotected,
+    /// Send ASAP + opportunistically win the counter-war when a counter is already in hand
+    /// (never slows down to assemble protection).
+    Asap,
+    /// Use the solver to aim for a protected send; weigh P(assemble protection) vs the tempo
+    /// it costs, then send naked or sculpt to the protected send.
+    Protect,
+    /// Never send naked — always sculpt to a protected send (trade speed for safety).
+    OnlyProtected,
+}
+
+impl From<PlayArg> for PlayMode {
+    fn from(p: PlayArg) -> Self {
+        match p {
+            PlayArg::Unprotected => PlayMode::Unprotected,
+            PlayArg::Asap => PlayMode::Asap,
+            PlayArg::Protect => PlayMode::ProtectionOptimizing,
+            PlayArg::OnlyProtected => PlayMode::OnlyProtected,
+        }
+    }
+}
+
+/// Scripted "hate" opponent kit for `--hate-report` (and ad-hoc hate sims).
+#[derive(Clone, Copy, ValueEnum)]
+enum HateKitArg {
+    /// Inert opponent (the classic goldfish baseline).
+    Inert,
+    /// Force of Will (hard counter our payoff).
+    Counter,
+    /// Daze (soft counter — taxes {1}).
+    Soft,
+    /// Thoughtseize (proactive discard strip).
+    Discard,
+}
+
+impl From<HateKitArg> for HateKit {
+    fn from(k: HateKitArg) -> Self {
+        match k {
+            HateKitArg::Inert => HateKit::Inert,
+            HateKitArg::Counter => HateKit::Counter,
+            HateKitArg::Soft => HateKit::SoftCounter,
+            HateKitArg::Discard => HateKit::Discard,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(about = "Goldfish Monte-Carlo simulator for Doomsday (race to cast DD)")]
 struct Args {
@@ -64,6 +115,18 @@ struct Args {
     /// Opening-hand mulligan discipline for the cast-ASAP pilot.
     #[arg(long, value_enum, default_value_t = MullArg::Realistic)]
     mull_mode: MullArg,
+    /// In-game play mode for the cast-ASAP pilot (how to trade send speed for a protected
+    /// send). Used by `--hate-report` as one axis; ignored by the default run.
+    #[arg(long, value_enum, default_value_t = PlayArg::Unprotected)]
+    play_mode: PlayArg,
+    /// Probability the scripted hate opponent actually fires its interaction, 0..1 (0 = inert,
+    /// 1 = always). Used by `--hate-report`.
+    #[arg(long, default_value_t = 1.0)]
+    hate_use_prob: f64,
+    /// How many interaction pieces the scripted hate opponent holds (e.g. 2 Forces). Used by
+    /// `--hate-report`.
+    #[arg(long, default_value_t = 1)]
+    hate_pieces: u8,
     /// Cutoff turn for the cast-ASAP objective `P(cast by cutoff)`.
     #[arg(long, default_value_t = DEFAULT_CUTOFF)]
     cutoff: u32,
@@ -117,6 +180,13 @@ struct Args {
     /// given, the `--mull-mode`, and `--play` (default) / `--draw`.
     #[arg(long)]
     send_sim: bool,
+    /// Play-through-hate report: goldfish the three play modes (Unprotected / ProtectionOptimizing
+    /// / OnlyProtected) against a matrix of hate kits (inert / counter / discard) and print,
+    /// per cell, the resolved-send rate, mean send turn, and sent-but-countered rate. Uses
+    /// the built-in `vroomsday` list unless `--deck` is given; honors `--games`, `--cutoff`,
+    /// `--play`/`--draw`, `--mull-mode`, `--hate-use-prob`, `--hate-pieces`.
+    #[arg(long)]
+    hate_report: bool,
 }
 
 fn main() -> ExitCode {
@@ -191,6 +261,59 @@ fn main() -> ExitCode {
         println!();
         println!("  of the +car sends (≈{} games): protected {:.1}%, naked {:.1}%",
             sends, share(protected), share(naked));
+        return ExitCode::SUCCESS;
+    }
+
+    if args.hate_report {
+        let deck = if args.deck.is_none() { vroomsday_deck() } else { deck };
+        let on_play = if args.draw { Some(false) } else { Some(true) };
+        let on = if args.draw { "draw" } else { "play" };
+        let cutoff = args.cutoff;
+        let c = cutoff.min(u8::MAX as u32) as u8;
+        let mode: MullMode = args.mull_mode.into();
+        let kits = [
+            ("inert", HateKit::Inert),
+            ("counter", HateKit::Counter),
+            ("discard", HateKit::Discard),
+        ];
+        let plays = [
+            ("unprot", PlayMode::Unprotected),
+            ("asap", PlayMode::Asap),
+            ("prot-opt", PlayMode::ProtectionOptimizing),
+            ("only-prot", PlayMode::OnlyProtected),
+        ];
+        eprintln!(
+            "Play-through-hate report: {} games/cell, cutoff T{c}, mull={:?}, on the {on}, use_prob={:.2}, pieces={}…",
+            args.games, mode, args.hate_use_prob, args.hate_pieces
+        );
+        println!(
+            "Play-through-hate — resolved-send% · mean send turn · sent-but-countered%   ({} games/cell, cutoff T{c}, mull={:?}, on the {on})",
+            args.games, mode
+        );
+        println!("  use_prob={:.2}, pieces={}\n", args.hate_use_prob, args.hate_pieces);
+        print!("{:<12}", "hate\\play");
+        for (pl, _) in &plays {
+            print!("{:>26}", pl);
+        }
+        println!();
+        for (kn, kit) in kits {
+            let hate = match kit {
+                HateKit::Inert => None,
+                k => Some(HateProfile::new(k, args.hate_use_prob, args.hate_pieces)),
+            };
+            print!("{:<12}", kn);
+            for (_, play) in plays {
+                let s = run_goldfish_send_hate(
+                    &deck, args.games, DEFAULT_PROTECTION, cutoff, mode, on_play, true, hate, play,
+                );
+                let resolve = 100.0 * s.successes() as f64 / s.games.max(1) as f64;
+                let countered = 100.0 * s.sent_but_countered as f64 / s.games.max(1) as f64;
+                let cell = format!("{:>5.1}% T{:>4.2} ctr{:>4.1}%", resolve, s.mean_cast_turn(), countered);
+                print!("{:>26}", cell);
+            }
+            println!();
+        }
+        println!("\n(resolved-send% = games the send RESOLVED through hate; ctr% = games a Doomsday was countered)");
         return ExitCode::SUCCESS;
     }
 

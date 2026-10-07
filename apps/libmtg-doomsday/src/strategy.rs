@@ -645,7 +645,9 @@ impl Strategy for GenericOppStrategy {
 
 /// Find a counterspell in `legal` targeting the top opposing spell on the stack.
 /// `probabilistic`: when true, rolls P(card in hand) and strategic probability.
-fn find_counter_in_legal(
+/// `pub(crate)` so the goldfish `HateBot` opponent (see `goldfish::hate`) can reuse the
+/// same mechanical "is there a legal counter for this spell?" search.
+pub(crate) fn find_counter_in_legal(
     state: &SimState,
     who: PlayerId,
     target_id: ObjId,

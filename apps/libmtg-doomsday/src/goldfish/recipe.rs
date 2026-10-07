@@ -1904,6 +1904,184 @@ pub fn p_send_by_with_known_top(
     p_send_by_full(state, who, &[], known_top, immediate, cutoff)
 }
 
+// ── Protected send: usable protection + P(resolved send) ────────────────────────────
+//
+// The pilot's play modes (see `goldfish::play_mode`) that play toward a *protected* send
+// maximize `P(resolved send)` = `P(send) × P(survive interaction)`. `P(survive)` is a
+// blind proxy: whether we hold enough *usable* (castable) reactive protection to win the
+// counter-war against an assumed number of opposing counters (unlike the by-name
+// `DEFAULT_PROTECTION` count, which ignores castability).
+
+/// Reactive protection: Force of Will / Force of Negation (pitch a blue card), Daze (bounce
+/// an Island). Thoughtseize is a proactive strip: an out when digging, never "held".
+const PROT_FOW: &str = "Force of Will";
+const PROT_FON: &str = "Force of Negation";
+const PROT_DAZE: &str = "Daze";
+const PROT_TS: &str = "Thoughtseize";
+
+/// Protection cards, honoring hypothetical `extra_hand` names (Brainstorm keeps / a known
+/// top we would draw), that we could actually CAST to defend a send right now: each Force
+/// needs a spare blue card to pitch (so #castable = min(#force, blue_cards/2)); each Daze
+/// needs a land we control to bounce.
+fn usable_protection_with(state: &SimState, who: PlayerId, extra_hand: &[&str]) -> u32 {
+    let mut names: Vec<String> = state.hand_of(who).map(|c| c.catalog_key.clone()).collect();
+    names.extend(extra_hand.iter().map(|s| s.to_string()));
+    let count = |name: &str| names.iter().filter(|k| k.as_str() == name).count() as u32;
+    let is_blue = |name: &str| state.catalog.get(name).map_or(false, |d| d.is_blue());
+
+    let fow_like = count(PROT_FOW) + count(PROT_FON);
+    let blue_cards = names.iter().filter(|n| is_blue(n)).count() as u32;
+    // To cast k Forces we exile k blue cards from the same pool that includes the Forces
+    // themselves, so the number castable is min(#force, blue_cards / 2).
+    let usable_fow = fow_like.min(blue_cards / 2);
+
+    // Daze's alt-cost returns an ISLAND (not any land). The usable-Daze bundle is
+    // (Island-in-play + Daze-in-hand); a (fetch-in-play/hand + Daze) reduces to it naturally,
+    // since the pilot cracks fetches for black mana anyway and an Underground Sea (Island
+    // Swamp) lands and is bounceable. Count Island *access* — an Island, or a fetch that can
+    // get one (gated on the library actually holding an Island-typed land) — in play or hand.
+    let daze = count(PROT_DAZE);
+    let lib_has_island = state.library_of(who)
+        .any(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| d.is_island()));
+    let island_access = |d: &CardDef| d.is_island() || (lib_has_island && is_fetch(d));
+    let in_play = state.permanents_of(who)
+        .filter(|p| state.def_of(p.id).map_or(false, |d| island_access(d)))
+        .count() as u32;
+    let in_hand = state.hand_of(who)
+        .filter(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| island_access(d)))
+        .count() as u32;
+    let usable_daze = daze.min(in_play + in_hand);
+
+    // Thoughtseize is a proactive strip, counted by the pilot's `strips_done`, not here.
+    usable_fow + usable_daze
+}
+
+/// How many pieces of *usable* reactive protection we hold right now (see
+/// [`usable_protection_with`]).
+pub fn usable_protection(state: &SimState, who: PlayerId) -> u32 {
+    usable_protection_with(state, who, &[])
+}
+
+/// The pilot's blind belief about how many counters the opponent will contest the send
+/// with. Winning the resulting counter-war needs at least this many usable counters of our
+/// own. Tunable via the `DD_ASSUMED_OPP_COUNTERS` env var (default 1).
+pub fn assumed_opp_counters() -> u32 {
+    std::env::var("DD_ASSUMED_OPP_COUNTERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+
+/// Whether we hold enough usable protection to resolve our payoff through `assumed`
+/// opposing counters (win the counter-war).
+pub fn is_protected(state: &SimState, who: PlayerId, assumed: u32) -> bool {
+    usable_protection(state, who) >= assumed
+}
+
+/// How many payoff cards (Doomsday / The Fantasticar) we hold in hand — deck REDUNDANCY.
+/// Presenting K payoffs (this turn + the next) forces the opponent to spend a counter on
+/// each, so K payoffs beat up to K−1 counters: a second payoff is itself protection against
+/// a limited counter suite (the "bait the Force with the first, resolve the second" line).
+pub fn redundant_payoffs(state: &SimState, who: PlayerId) -> u32 {
+    state.hand_of(who)
+        .filter(|c| c.catalog_key == DOOMSDAY || c.catalog_key == FANTASTICAR)
+        .count() as u32
+}
+
+/// `P(survive)` for a send made with `usable` usable counters against `assumed` opposing
+/// counters: near-certain when protected, the "opp whiffs / lacks it" floor when naked.
+fn p_survive(usable: u32, assumed: u32) -> f64 {
+    if usable >= assumed { P_SURVIVE_PROTECTED } else { P_SURVIVE_NAKED }
+}
+const P_SURVIVE_PROTECTED: f64 = 0.95;
+const P_SURVIVE_NAKED: f64 = 0.25;
+
+/// `P(resolved send by cutoff)` = `P(send) × P(survive interaction)` — the objective the
+/// protected play modes maximize. The protection factor uses our (possibly hypothetical,
+/// via `extra_hand`) usable protection, so digging for / keeping a Force raises the score.
+pub fn p_resolved_send_by(state: &SimState, who: PlayerId, cutoff: u32, assumed: u32) -> f64 {
+    p_resolved_send_by_full(state, who, &[], &[], false, cutoff, assumed)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn p_resolved_send_by_full(
+    state: &SimState,
+    who: PlayerId,
+    extra_hand: &[&str],
+    known_top: &[&str],
+    immediate: bool,
+    cutoff: u32,
+    assumed: u32,
+) -> f64 {
+    let p_send = p_send_by_full(state, who, extra_hand, known_top, immediate, cutoff);
+    // `known_top` cards we will draw also become usable protection once in hand.
+    let usable = usable_protection_with(state, who, &[extra_hand, known_top].concat());
+    p_send * p_survive(usable, assumed)
+}
+
+/// True if `name` is one of our protection pieces (reactive counter or a Thoughtseize
+/// strip) — an "out" when digging toward a protected send.
+fn is_counter(name: &str) -> bool {
+    matches!(name, PROT_FOW | PROT_FON | PROT_DAZE | PROT_TS)
+}
+
+/// `P(we hold ≥ assumed usable counters by cutoff)`: 1.0 if already held, else a
+/// hypergeometric estimate of drawing the shortfall from the library (natural draws +
+/// cantrip looks by the cutoff). Approximates the pitch/bounce enabler as available (the
+/// deck is blue- and land-rich); the reservation refinement tightens this.
+pub fn p_hold_protection_by(state: &SimState, who: PlayerId, cutoff: u32, assumed: u32) -> f64 {
+    let held = usable_protection(state, who);
+    if held >= assumed {
+        return 1.0;
+    }
+    let need = assumed - held;
+    let library = state.library_of(who).count() as u32;
+    let outs = state.library_of(who).filter(|c| is_counter(&c.catalog_key)).count() as u32;
+    let draws = cutoff.saturating_sub(state.current_turn as u32) + cantrip_looks(state, who, cutoff);
+    if need <= 1 {
+        p_at_least_one(library, outs, draws)
+    } else {
+        p_at_least_k(library, outs, draws, need)
+    }
+}
+
+/// Deterministic *protected* send turn — the EXACT composition. A guaranteed send makes its
+/// mana from lands/rituals/petals and Force/Daze are free alt-costs, so the counter-kit
+/// (a held Force + its blue pitch, or a Daze + a land) never overlaps a deterministic
+/// line's resources. Hence "protected deterministic send by T" is precisely "a guaranteed
+/// send by T AND we already hold a usable counter-kit" — no solver surgery needed.
+/// Acquiring protection over future draws is inherently stochastic ([`p_protected_send_by`]).
+pub fn deterministic_protected_send_turn(state: &SimState, who: PlayerId, max_turn: u32) -> Option<u32> {
+    if is_protected(state, who, assumed_opp_counters()) {
+        deterministic_send_turn(state, who, max_turn)
+    } else {
+        None
+    }
+}
+
+/// `P(assemble a protected send by cutoff)` = the send AND holding a usable counter,
+/// estimated as `P(send) × P(hold protection)` with the two assumed independent. Optimistic:
+/// a blue card is either dig fuel or a Force pitch, and this does not reserve one.
+/// Deterministic protected sends short-circuit to 1.0.
+pub fn p_protected_send_by(state: &SimState, who: PlayerId, cutoff: u32, assumed: u32) -> f64 {
+    if deterministic_protected_send_turn(state, who, cutoff).is_some() {
+        return 1.0;
+    }
+    p_send_by(state, who, cutoff) * p_hold_protection_by(state, who, cutoff, assumed)
+}
+
+/// The value ratio at which waiting for a protected send beats sending naked now:
+/// `P_SURVIVE_NAKED / P_SURVIVE_PROTECTED`. `ProtectionOptimizing` waits for protection iff
+/// `p_protected_send_by ≥ this`. Tunable via `DD_PROTECTION_WAIT_THRESHOLD` — this single
+/// knob is the placeholder for the (opponent-clock-dependent) value tradeoff that a future
+/// learned/calibrated model would replace.
+pub fn protection_wait_threshold() -> f64 {
+    std::env::var("DD_PROTECTION_WAIT_THRESHOLD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(P_SURVIVE_NAKED / P_SURVIVE_PROTECTED)
+}
+
 /// `P(pop the car by cutoff)` alone — 1.0 if a deterministic car line exists, else the
 /// stochastic estimate. Used to choose between the two plans when NEITHER is guaranteed.
 pub fn p_car_pop_by(state: &SimState, who: PlayerId, cutoff: u32) -> f64 {
@@ -1948,20 +2126,29 @@ pub enum TopChoice {
 /// so the kept arrangement is scored `immediate = true`; the shuffle branch resets
 /// to the deck-average `p_cast_by`. `can_shuffle` reflects whether the card offers
 /// it (Ponder does; a no-shuffle look does not — `Shuffle` then scores 0).
+/// `protect`: `Some(assumed)` scores by P(PROTECTED send) instead of raw P(send), so an
+/// aiming pilot KEEPS revealed protection (Force / Daze / Thoughtseize) on top instead of
+/// shuffling it away; `None` = the raw-speed objective.
 pub fn best_top_choice(
     state: &SimState,
     who: PlayerId,
     revealed: &[String],
     can_shuffle: bool,
     cutoff: u32,
+    protect: Option<u32>,
 ) -> (TopChoice, f64) {
-    let mut best = (
-        TopChoice::Shuffle,
-        if can_shuffle { p_send_by(state, who, cutoff) } else { 0.0 },
-    );
+    let obj_top = |known: &[&str]| match protect {
+        Some(a) => p_resolved_send_by_full(state, who, &[], known, true, cutoff, a),
+        None => p_send_by_with_known_top(state, who, known, true, cutoff),
+    };
+    let base = match protect {
+        Some(a) => p_resolved_send_by(state, who, cutoff, a),
+        None => p_send_by(state, who, cutoff),
+    };
+    let mut best = (TopChoice::Shuffle, if can_shuffle { base } else { 0.0 });
     for perm in permutations(revealed) {
         let keys: Vec<&str> = perm.iter().map(String::as_str).collect();
-        let p = p_send_by_with_known_top(state, who, &keys, true, cutoff);
+        let p = obj_top(&keys);
         if p > best.1 {
             best = (TopChoice::Keep(perm), p);
         }
@@ -3541,12 +3728,12 @@ mod tests {
         // Ponder draws after arranging: a top led by a ritual casts this turn →
         // P(cast by 4) = 1.0 → keep, ritual first.
         let good = vec!["Dark Ritual".to_string(), "Brainstorm".to_string(), "Brainstorm".to_string()];
-        let (choice, p) = best_top_choice(&s, PlayerId::Us, &good, true, 4);
+        let (choice, p) = best_top_choice(&s, PlayerId::Us, &good, true, 4, None);
         assert!(matches!(&choice, TopChoice::Keep(v) if v[0] == "Dark Ritual"));
         assert_eq!(p, 1.0);
         // An all-brick top locks 3 dead draws past the cutoff (keep-P → 0) → shuffle.
         let brick = vec!["Brainstorm".to_string(), "Brainstorm".to_string(), "Brainstorm".to_string()];
-        let (choice, _) = best_top_choice(&s, PlayerId::Us, &brick, true, 4);
+        let (choice, _) = best_top_choice(&s, PlayerId::Us, &brick, true, 4, None);
         assert_eq!(choice, TopChoice::Shuffle);
     }
 
