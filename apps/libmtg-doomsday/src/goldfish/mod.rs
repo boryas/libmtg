@@ -33,6 +33,8 @@ pub mod mull;
 /// Mulligan ladders: deterministic keep rules tested at every London size, and the
 /// conditional replay of speculative keeps.
 pub mod ladder;
+pub mod oracle;
+pub mod t1ladder;
 
 mod learned_gen;
 pub mod learned_mull;

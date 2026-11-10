@@ -243,6 +243,19 @@ struct Args {
     /// `--play`/`--draw` (default: play) and `--hands`.
     #[arg(long)]
     two_piece_sim: bool,
+    /// Exact turn-1 oracle: read a file of hands (one per line, `|`-separated), print
+    /// `P(cast T1) exact<TAB>replay<TAB>hand` with the replay over `--games` games. Honors
+    /// `--play`/`--draw`.
+    #[arg(long)]
+    oracle_hands: Option<String>,
+    /// Turn-1 keep table under the exact oracle over `--deals` sevens: prints one line per
+    /// deal (best keep's P(cast T1) at 3..7 cards, seconds, hand) and then the London
+    /// induction over them. Honors `--play`/`--draw` and `--seed`.
+    #[arg(long)]
+    t1_ladder: bool,
+    /// Tabulate the induction from a `--t1-ladder` output file instead of evaluating.
+    #[arg(long)]
+    t1_from: Option<String>,
     /// Turn off the pilot's desperation plays (cycling Edge of Autumn on the cutoff turn)
     /// to measure what they are worth. Applies to the ASAP run and `--sim-hands`.
     #[arg(long)]
@@ -503,6 +516,43 @@ fn main() -> ExitCode {
     if args.dump_keep_data {
         eprintln!("Dumping {} keep-all-7 rows (Keep7, on the play, cutoff T{})…", args.games, args.cutoff);
         print!("{}", libmtg_doomsday::run_goldfish_dump(&deck, args.games, args.cutoff));
+        return ExitCode::SUCCESS;
+    }
+
+    if args.t1_ladder || args.t1_from.is_some() {
+        use libmtg_doomsday::goldfish::t1ladder::{t1_deals, t1_ladder, T1Deal};
+        let deals = match &args.t1_from {
+            Some(path) => std::fs::read_to_string(path).expect("read --t1-from file").lines().filter_map(T1Deal::parse).collect(),
+            None => {
+                let on_play = !args.draw;
+                eprintln!("Turn-1 keep table: {} deals on the {} (seed {})…", args.deals, if on_play { "play" } else { "draw" }, args.seed);
+                use std::io::Write;
+                t1_deals(&deck, args.deals as usize, on_play, args.seed, |d| {
+                    println!("{}", d.line());
+                    std::io::stdout().flush().ok();
+                })
+            }
+        };
+        print!("{}", t1_ladder(&deals).render());
+        return ExitCode::SUCCESS;
+    }
+
+    if let Some(path) = &args.oracle_hands {
+        let text = std::fs::read_to_string(path).expect("read --oracle-hands file");
+        let on_play = !args.draw;
+        println!("exact\tsimulation\tdet-checks\thand");
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let hand: Vec<String> = line.split('|').map(|s| s.trim().to_string()).collect();
+            let t = std::time::Instant::now();
+            let (exact, checks) = libmtg_doomsday::goldfish::oracle::p_turn_one_counted(&deck, &hand, on_play);
+            let secs = t.elapsed().as_secs_f64();
+            let sim = if args.games > 0 {
+                libmtg_doomsday::run_goldfish_fixed_hand_opts(&deck, &hand, 1, args.games, on_play, !args.no_desperation)
+            } else {
+                f64::NAN
+            };
+            println!("{exact:.6}\t{sim:.4}\t{checks} ({secs:.2}s)\t{line}");
+        }
         return ExitCode::SUCCESS;
     }
 
