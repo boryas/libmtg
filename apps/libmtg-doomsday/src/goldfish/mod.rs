@@ -30,6 +30,10 @@ pub mod strategy;
 /// Pluggable opening-hand mulligan policies for the goldfish pilot.
 pub mod mull;
 
+/// Mulligan ladders: deterministic keep rules tested at every London size, and the
+/// conditional replay of speculative keeps.
+pub mod ladder;
+
 mod learned_gen;
 pub mod learned_mull;
 
@@ -125,6 +129,10 @@ pub struct GoldfishStats {
     /// cutoff — i.e. we DREW/played a payoff, whether or not we managed to send. `found_payoff
     /// − sends` is the execution gap: found the wincon but couldn't assemble it in time.
     pub found_payoff: u32,
+    /// Games where the pilot cast Tamiyo with mana it would otherwise have wasted, and
+    /// games where she flipped (both from the event log).
+    pub tamiyo_cast: u32,
+    pub tamiyo_flipped: u32,
     /// Of the sends (terminal games), how many resolved Doomsday vs popped The Fantasticar.
     /// `dd_sends + car_sends == sends`; the split shows which wincon actually carried the deck.
     pub dd_sends: u32,
@@ -348,6 +356,10 @@ where
                 || state.graveyard_of(PlayerId::Us).any(|c| pay(&c.catalog_key))
         };
         if found_payoff { stats.found_payoff += 1; }
+        if state.spell_cast_this_game(PlayerId::Us, "Tamiyo, Inquisitive Student") > 0 {
+            stats.tamiyo_cast += 1;
+            if state.transforms_this_game(PlayerId::Us) > 0 { stats.tamiyo_flipped += 1; }
+        }
         // Keep a few sample games (the first handful) for flavor: opening hand + outcome.
         const SAMPLE_LIMIT: usize = 8;
         if stats.samples.len() < SAMPLE_LIMIT {
@@ -570,6 +582,8 @@ pub struct CaseConfig {
     pub hate: Option<HateProfile>,
     pub play: PlayMode,
     pub interact: bool,
+    /// See `DDGoldfishStrategy::with_desperation`.
+    pub desperation: bool,
     pub fixed_hand: Option<Vec<String>>,
 }
 
@@ -584,7 +598,8 @@ pub fn run_goldfish_case(deck: &[(String, i32, String)], games: u32, cfg: &CaseC
             let mut s = DDGoldfishStrategy::with_mull_mode(c.cutoff, c.mull)
                 .with_car(c.car)
                 .with_play_mode(c.play)
-                .with_interaction(c.interact);
+                .with_interaction(c.interact)
+                .with_desperation(c.desperation);
             if let Some(mc) = c.mull_cutoff {
                 s = s.with_mull_cutoff(mc);
             }
@@ -697,6 +712,18 @@ pub fn run_goldfish_fixed_hand(
     games: u32,
     on_play: bool,
 ) -> f64 {
+    run_goldfish_fixed_hand_opts(deck, hand, cutoff, games, on_play, true)
+}
+
+/// [`run_goldfish_fixed_hand`] with the pilot's desperation plays on or off.
+pub fn run_goldfish_fixed_hand_opts(
+    deck: &[(String, i32, String)],
+    hand: &[String],
+    cutoff: u32,
+    games: u32,
+    on_play: bool,
+    desperation: bool,
+) -> f64 {
     let catalog = build_catalog();
     let opp_deck: Vec<(String, i32, String)> =
         vec![("Island".to_string(), 60, "main".to_string())];
@@ -710,7 +737,7 @@ pub fn run_goldfish_fixed_hand(
             catalog: catalog.clone(),
             us_deck: deck.to_vec(),
             opp_deck: opp_deck.clone(),
-            us_strategy: Box::new(DDGoldfishStrategy::with_mull_mode(cutoff, MullMode::Keep7)),
+            us_strategy: Box::new(DDGoldfishStrategy::with_mull_mode(cutoff, MullMode::Keep7).with_desperation(desperation)),
             opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
             evaluate_card: dd_goldfish_evaluator(),
             objective: Box::new(GoldfishObjective::default()),
@@ -1121,6 +1148,7 @@ pub fn run_goldfish_audit_det(
     seed: u64,
     games: u32,
     max_dumps: u32,
+    mull_mode: MullMode,
 ) -> Vec<String> {
     let catalog = build_catalog();
     let opp_deck: Vec<(String, i32, String)> = vec![("Island".to_string(), 60, "main".to_string())];
@@ -1137,7 +1165,7 @@ pub fn run_goldfish_audit_det(
             catalog: catalog.clone(),
             us_deck: deck.to_vec(),
             opp_deck: opp_deck.clone(),
-            us_strategy: Box::new(DDGoldfishStrategy::new(cutoff)),
+            us_strategy: Box::new(DDGoldfishStrategy::with_mull_mode(cutoff, mull_mode)),
             opp_strategy: Box::new(AlwaysPass::new(PlayerId::Opp)),
             evaluate_card: dd_goldfish_evaluator(),
             objective: Box::new(GoldfishObjective::default()),

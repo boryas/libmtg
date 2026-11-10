@@ -5,8 +5,9 @@
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
+use libmtg_doomsday::goldfish::ladder::{conditional_cast_rate, dig_table, mull_ladder, two_piece, HandClass, KeepRule};
 use libmtg_doomsday::{
-    run_goldfish, run_goldfish_asap_mode, run_goldfish_send_hate, sample_doomsday_deck,
+    run_goldfish, run_goldfish_send_hate, sample_doomsday_deck,
     vroomsday_deck, GoldfishStats, HateKit, HateProfile, MullMode, PlayMode, DEFAULT_CUTOFF,
     DEFAULT_PROTECTION,
 };
@@ -33,10 +34,16 @@ enum MullArg {
     Aggressive,
     /// Deterministic line by the cutoff or mulligan, floor at five cards.
     Breakneck,
+    /// Turbo pilot: a seven needs the payoff with mana and a look; digging without it starts at six. Tamiyo is air.
+    Turbo,
+    /// Turbo, plus keep a deterministic T2 Tamiyo flip beside a real cantrip.
+    TurboTamiyo,
     /// Learned P(cast)-GBDT policy, raw-speed objective (the fastest mulligan).
     LearnedSpeed,
     /// Learned policy scoring P(cast) x resolve(resources): same speed as Aggressive, more interaction.
     LearnedInteractive,
+    /// Keep only a hand some London keep of which satisfies `--ladder-rule`, down to `--floor` cards.
+    Ladder,
 }
 
 impl From<MullArg> for MullMode {
@@ -46,8 +53,29 @@ impl From<MullArg> for MullMode {
             MullArg::Realistic => MullMode::Realistic,
             MullArg::Aggressive => MullMode::Aggressive,
             MullArg::Breakneck => MullMode::Breakneck,
+            MullArg::Turbo => MullMode::Turbo,
+            MullArg::TurboTamiyo => MullMode::TurboTamiyo,
             MullArg::LearnedSpeed => MullMode::LearnedSpeed,
             MullArg::LearnedInteractive => MullMode::LearnedInteractive,
+            MullArg::Ladder => MullMode::Ladder { rule: KeepRule { det_by: 2, two_piece: false, protected: false }, floor: 3 },
+        }
+    }
+}
+
+impl Args {
+    /// The mulligan mode, with `--mull-mode ladder` taking its rule and floor from
+    /// `--ladder-rule` / `--floor`.
+    fn mull_mode(&self) -> MullMode {
+        match self.mull_mode {
+            MullArg::Ladder => {
+                let spec = self.ladder_rule.as_deref().unwrap_or("det2");
+                let rule = KeepRule::parse(spec).unwrap_or_else(|| {
+                    eprintln!("error: bad --ladder-rule {spec:?} (want e.g. det1, det2+2p, det2+prot)");
+                    std::process::exit(2)
+                });
+                MullMode::Ladder { rule, floor: self.floor.min(7) as u8 }
+            }
+            m => m.into(),
         }
     }
 }
@@ -159,6 +187,12 @@ struct Args {
     /// winning and losing games, to see how the hand actually plays out.
     #[arg(long)]
     trace_hand: Option<String>,
+    /// With --trace-hand: how many winning / losing games to print (0 to skip a kind; a
+    /// hand that never wins would otherwise be replayed until the harness gives up).
+    #[arg(long, default_value_t = 2)]
+    trace_wins: u32,
+    #[arg(long, default_value_t = 2)]
+    trace_losses: u32,
     /// A/B debug: print, for a few SEEDED games, every decision where the principled
     /// policy disagrees with the reference value-table heuristic.
     #[arg(long)]
@@ -190,6 +224,38 @@ struct Args {
     /// `--play`/`--draw`, `--mull-mode`, `--hate-use-prob`, `--hate-pieces`.
     #[arg(long)]
     hate_report: bool,
+    /// Mulligan ladder: for each comma-separated keep rule (`det1`, `det2`, `det1+2p`,
+    /// `det2+prot`, …) deal `--deals` sevens and print the chance a qualifying London keep
+    /// exists at each size 7→`--floor`, with the implied reach and stop probabilities. No play.
+    #[arg(long)]
+    ladder: Option<String>,
+    /// Opening sevens to deal for `--ladder`.
+    #[arg(long, default_value_t = 100_000)]
+    deals: u32,
+    /// Smallest hand a ladder keeps (forced keep at this size).
+    #[arg(long, default_value_t = 3)]
+    floor: u32,
+    /// With `--mull-mode ladder`: the keep rule, e.g. `det1+2p`.
+    #[arg(long)]
+    ladder_rule: Option<String>,
+    /// Conditional replay: deal sevens holding Doomsday + a ritual with no guaranteed line by
+    /// `--cutoff`, replay each `--games` times, print the mean P(cast by cutoff). Honors
+    /// `--play`/`--draw` (default: play) and `--hands`.
+    #[arg(long)]
+    two_piece_sim: bool,
+    /// Turn off the pilot's desperation plays (cycling Edge of Autumn on the cutoff turn)
+    /// to measure what they are worth. Applies to the ASAP run and `--sim-hands`.
+    #[arg(long)]
+    no_desperation: bool,
+    /// Hands to sample for `--two-piece-sim`, and per class and size for `--dig-table`.
+    #[arg(long, default_value_t = 400)]
+    hands: u32,
+    /// Keep-or-mulligan table by hand size: deal `--deals` sevens, classify the best keep at
+    /// each size 7→`--floor` (deterministic by `--cutoff` / Doomsday+two lands+look /
+    /// ritual+land+two looks / other), replay `--hands` keeps per class `--games` times, and
+    /// run the keep-vs-mulligan induction. Honors `--play`/`--draw` (default: play).
+    #[arg(long)]
+    dig_table: bool,
 }
 
 fn main() -> ExitCode {
@@ -205,6 +271,97 @@ fn main() -> ExitCode {
         },
         None => sample_doomsday_deck(),
     };
+
+    if let Some(specs) = &args.ladder {
+        let total: i32 = deck.iter().filter(|(_, _, b)| b == "main").map(|(_, q, _)| *q).sum();
+        println!("Mulligan ladder: {total}-card deck, {} sevens per rule, floor {} cards\n", args.deals, args.floor);
+        for spec in specs.split(',') {
+            let Some(rule) = KeepRule::parse(spec.trim()) else {
+                eprintln!("error: bad ladder rule {spec:?}");
+                return ExitCode::FAILURE;
+            };
+            let l = mull_ladder(&deck, args.deals, rule, args.floor, args.seed);
+            println!("── {} ──", rule.label());
+            println!("  {:>5} {:>12} {:>12}", "size", "P(qualify)", "P(stop here)");
+            for (i, (p, st)) in l.p_at.iter().zip(&l.stop_at).enumerate() {
+                println!("  {:>5} {:>11.2}% {:>11.2}%", l.size_at(i), 100.0 * p, 100.0 * st);
+            }
+            println!("  reach a qualifying hand before the forced {}-card keep: {:.2}%", l.floor, 100.0 * l.p_reach);
+            let q7 = l.p_at[0] * l.deals as f64;
+            if q7 > 0.0 {
+                println!(
+                    "  qualifying sevens: T1 {:.1}%  T2 {:.1}%  T3 {:.1}%{}",
+                    100.0 * l.seven_det_turn[1] as f64 / q7,
+                    100.0 * l.seven_det_turn[2] as f64 / q7,
+                    100.0 * l.seven_det_turn[3] as f64 / q7,
+                    if rule.two_piece { format!("  two-piece only {:.1}%", 100.0 * l.seven_two_piece_only as f64 / q7) } else { String::new() },
+                );
+                if rule.protected {
+                    println!(
+                        "  protection held (overlapping): Daze {:.1}%  Force {:.1}%  strip {:.1}%",
+                        100.0 * l.seven_protection[0] as f64 / q7,
+                        100.0 * l.seven_protection[1] as f64 / q7,
+                        100.0 * l.seven_protection[2] as f64 / q7,
+                    );
+                }
+            }
+            println!();
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if args.two_piece_sim {
+        let on_play = !args.draw;
+        let cutoff = args.cutoff;
+        eprintln!(
+            "Two-piece replay: {} hands × {} games, on the {}, cutoff T{cutoff}…",
+            args.hands, args.games, if on_play { "play" } else { "draw" }
+        );
+        let (n, p) = conditional_cast_rate(
+            &deck,
+            |st| two_piece(st, libmtg_engine::PlayerId::Us)
+                && libmtg_doomsday::goldfish::recipe::deterministic_cast_turn(st, libmtg_engine::PlayerId::Us, cutoff).is_none(),
+            args.hands, args.games, cutoff, on_play, args.seed,
+        );
+        println!("Doomsday + ritual, no guaranteed line by T{cutoff}: {n} hands, P(cast by T{cutoff}) = {:.1}% (on the {})",
+            100.0 * p, if on_play { "play" } else { "draw" });
+        return ExitCode::SUCCESS;
+    }
+
+    if args.dig_table {
+        let on_play = !args.draw;
+        let cutoff = args.cutoff;
+        eprintln!(
+            "Dig table: {} sevens, up to {} keeps × {} games per class and size, on the {}, cutoff T{cutoff}…",
+            args.deals, args.hands, args.games, if on_play { "play" } else { "draw" }
+        );
+        let t = dig_table(&deck, args.deals, args.hands, args.games, cutoff, args.floor, on_play, args.seed);
+        let v = t.values();
+        println!("P(cast by T{cutoff}) on the {}: share of fresh sevens whose best keep at that size is the class / that class's replayed rate",
+            if on_play { "play" } else { "draw" });
+        print!("{:>5} {:>8}", "size", "mull→");
+        for c in HandClass::ALL { print!("  {:>22}", c.label()); }
+        println!();
+        for i in 0..t.share.len() {
+            let cont = v.get(i + 1).copied();
+            print!("{:>5} {:>8}", 7 - i, cont.map_or("—".to_string(), |c| format!("{:.3}", c)));
+            for (k, c) in HandClass::ALL.iter().enumerate() {
+                let (n, r) = t.rate[i][k];
+                let rate = if *c == HandClass::Det { "1.000".to_string() } else { format!("{:.3}", r) };
+                let verdict = match cont {
+                    None => "keep",
+                    Some(cv) if *c == HandClass::Det || r >= cv => "keep",
+                    Some(_) => "mull",
+                };
+                let _ = n;
+                print!("  {:>6.1}% {} {:>4}", 100.0 * t.share[i][k], rate, verdict);
+            }
+            println!();
+        }
+        println!("value of a fresh seven at each size (keep best class or mulligan): {}",
+            v.iter().enumerate().map(|(i, x)| format!("{}:{:.3}", 7 - i, x)).collect::<Vec<_>>().join("  "));
+        return ExitCode::SUCCESS;
+    }
 
     if args.send_report {
         // Default to the built-in vroomsday (Doomsday + Fantasticar) list when no
@@ -240,7 +397,7 @@ fn main() -> ExitCode {
         let on_play = if args.draw { Some(false) } else { Some(true) };
         let on = if args.draw { "draw" } else { "play" };
         let cutoff = args.cutoff;
-        let mode: MullMode = args.mull_mode.into();
+        let mode: MullMode = args.mull_mode();
         eprintln!(
             "Realized two-wincon send sim: {} games x2 (DD-only vs +car), on the {on}, cutoff T{cutoff}, mull={:?}…",
             args.games, mode
@@ -273,7 +430,7 @@ fn main() -> ExitCode {
         let on = if args.draw { "draw" } else { "play" };
         let cutoff = args.cutoff;
         let c = cutoff.min(u8::MAX as u32) as u8;
-        let mode: MullMode = args.mull_mode.into();
+        let mode: MullMode = args.mull_mode();
         let kits = [
             ("inert", HateKit::Inert),
             ("counter", HateKit::Counter),
@@ -329,7 +486,7 @@ fn main() -> ExitCode {
     if let Some(spec) = &args.trace_hand {
         let hand: Vec<String> = spec.split('|').map(|s| s.trim().to_string()).collect();
         eprintln!("Tracing hand ({} cards), cutoff T{}…", hand.len(), args.cutoff);
-        for line in libmtg_doomsday::run_goldfish_fixed_hand_trace(&deck, &hand, args.cutoff, 2, 2, !args.draw) {
+        for line in libmtg_doomsday::run_goldfish_fixed_hand_trace(&deck, &hand, args.cutoff, args.trace_wins, args.trace_losses, !args.draw) {
             println!("{line}");
         }
         return ExitCode::SUCCESS;
@@ -337,7 +494,7 @@ fn main() -> ExitCode {
 
     if std::env::var("AUDIT_DET").is_ok() {
         eprintln!("Auditing deterministic-but-failed games (seed {}, cutoff T{})…", args.seed, args.cutoff);
-        for line in libmtg_doomsday::run_goldfish_audit_det(&deck, args.cutoff, args.seed, args.games, 3) {
+        for line in libmtg_doomsday::run_goldfish_audit_det(&deck, args.cutoff, args.seed, args.games, 3, args.mull_mode()) {
             println!("{line}");
         }
         return ExitCode::SUCCESS;
@@ -365,7 +522,7 @@ fn main() -> ExitCode {
                 let v = if args.ttd {
                     libmtg_doomsday::run_goldfish_fixed_hand_ttd(&deck, &hand, args.cutoff, args.games, on_play)
                 } else {
-                    libmtg_doomsday::run_goldfish_fixed_hand(&deck, &hand, args.cutoff, args.games, on_play)
+                    libmtg_doomsday::run_goldfish_fixed_hand_opts(&deck, &hand, args.cutoff, args.games, on_play, !args.no_desperation)
                 };
                 println!("{v:.4}\t{line}");
             }
@@ -407,10 +564,18 @@ fn main() -> ExitCode {
     );
     let stats = match args.strategy {
         StrategyKind::Baseline => run_goldfish(&deck, args.games, DEFAULT_PROTECTION, args.cutoff),
-        StrategyKind::Asap => run_goldfish_asap_mode(
-            &deck, args.games, DEFAULT_PROTECTION, args.cutoff, args.mull_mode.into(),
-            if args.play { Some(true) } else if args.draw { Some(false) } else { None },
-        ),
+        StrategyKind::Asap => libmtg_doomsday::goldfish::run_goldfish_case(&deck, args.games, &libmtg_doomsday::goldfish::CaseConfig {
+            cutoff: args.cutoff,
+            mull: args.mull_mode(),
+            mull_cutoff: None,
+            on_play: if args.play { Some(true) } else if args.draw { Some(false) } else { None },
+            car: false,
+            hate: None,
+            play: Default::default(),
+            interact: false,
+            desperation: !args.no_desperation,
+            fixed_hand: None,
+        }),
         StrategyKind::BaselineAggro => libmtg_doomsday::run_goldfish_baseline_aggro(
             &deck, args.games, DEFAULT_PROTECTION, args.cutoff,
         ),
@@ -459,6 +624,10 @@ fn print_report(s: &GoldfishStats, cutoff: u32) {
     println!("  failed:          {} ({:.1}%)", s.fails, 100.0 * s.fail_rate());
     println!("  mean cast turn:  {:.2}", s.mean_cast_turn());
     println!("  mean protection: {:.2}", s.mean_protection());
+    if s.tamiyo_cast > 0 {
+        println!("  Tamiyo cast with spare mana: {} ({:.1}% of games), flipped: {}",
+            s.tamiyo_cast, 100.0 * s.tamiyo_cast as f64 / s.games.max(1) as f64, s.tamiyo_flipped);
+    }
 
     if !s.mull_count.is_empty() {
         let kept: u32 = s.mull_count.values().sum();

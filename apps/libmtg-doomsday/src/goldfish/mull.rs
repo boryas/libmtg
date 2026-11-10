@@ -48,6 +48,15 @@ pub enum MullMode {
     Aggressive,
     /// Keep only a deterministic line by the cutoff, down to five cards; keep any five.
     Breakneck,
+    /// Turbo pilot: a seven needs the payoff with mana and a look; digging without the
+    /// payoff starts at six cards. No tempo keeps; Tamiyo is read as air.
+    Turbo,
+    /// [`MullMode::Turbo`] that also keeps a deterministic T2 Tamiyo flip beside a real
+    /// cantrip (with a black source or Doomsday to flip toward).
+    TurboTamiyo,
+    /// Keep only a hand some London keep of which satisfies the rule (see
+    /// [`super::ladder::KeepRule`]), down to `floor` cards; keep any `floor`.
+    Ladder { rule: super::ladder::KeepRule, floor: u8 },
     /// The learned P(cast)-GBDT policy, raw-speed objective (the fastest mulligan).
     LearnedSpeed,
     /// The learned policy scoring P(cast) x resolve(resources): ties Aggressive on speed but keeps
@@ -66,7 +75,19 @@ impl MullMode {
             "keep7" => MullMode::Keep7,
             "aggressive" => MullMode::Aggressive,
             "breakneck" => MullMode::Breakneck,
+            "turbo" => MullMode::Turbo,
+            "turbo-tamiyo" | "turbo_tamiyo" => MullMode::TurboTamiyo,
             "learned-speed" | "learned_speed" => MullMode::LearnedSpeed,
+            s if s.starts_with("ladder:") => {
+                // `ladder:<rule>[:<floor>]`, e.g. `ladder:det1+2p:3`.
+                let mut it = s["ladder:".len()..].split(':');
+                let rule = it.next().and_then(super::ladder::KeepRule::parse);
+                let floor = it.next().and_then(|f| f.parse().ok()).unwrap_or(3);
+                match rule {
+                    Some(rule) => MullMode::Ladder { rule, floor },
+                    None => MullMode::Realistic,
+                }
+            }
             "learned-interactive" | "learned_interactive" => MullMode::LearnedInteractive,
             _ => MullMode::Realistic,
         }
@@ -111,6 +132,8 @@ pub struct HandSignals {
     /// (Undercity Sewers), or a fetch while holding >= 2 lands. Worth at most 1 (no time
     /// to dig shallow twice by the cutoff).
     pub marginal_looks: u32,
+    /// Of the marginal looks, the free cyclers (Street Wraith): a real draw at no mana.
+    pub free_looks: u32,
     /// Named-air cards in hand (see [`AIR`]) — bottomable junk; feeds the post-bottom
     /// flood check (air competes with excess lands for the London bottoms).
     pub named_air: u32,
@@ -124,6 +147,8 @@ pub struct HandSignals {
     /// and threat bodies (Tamiyo/Murktide/Bowmasters). The "support" that carries a
     /// thin-dig hand over the top.
     pub supporters: u32,
+    /// Counters and discard that can protect a send or a Tamiyo (see `DEFAULT_PROTECTION`).
+    pub interaction: u32,
     /// The solver finds a guaranteed send (Doomsday OR car) by the cutoff.
     pub det_line: bool,
     /// The car is exactly ONE Lotus-Petal-equivalent short of a deterministic pop by the
@@ -225,6 +250,7 @@ pub fn hand_signals(state: &SimState, who: PlayerId, cutoff: u32) -> HandSignals
             _ => {}
         }
         if card.catalog_key == "Tamiyo, Inquisitive Student" { s.has_tamiyo = true; }
+        if super::DEFAULT_PROTECTION.contains(&card.catalog_key.as_str()) { s.interaction += 1; }
         // A "supporter" = a real NON-LAND, non-dig, non-payoff card: interaction
         // (Force/Daze/Thoughtseize), a threat body (Tamiyo/Murktide/…), OR an accelerant
         // (Ritual/Petal) — going faster dodges Wasteland / the counter window, so speed
@@ -250,6 +276,7 @@ pub fn hand_signals(state: &SimState, who: PlayerId, cutoff: u32) -> HandSignals
             if stably_castable(&s, def) { s.deep_looks += 1; }
         } else if def.has_cycling_draw() {
             s.marginal_looks += 1;
+            s.free_looks += 1;
         } else {
             let role = recipe::card_role(state, who, card.id);
             if matches!(role, CardRole::BlackLandTapped)
@@ -368,6 +395,38 @@ pub fn realistic_keep(s: &HandSignals, mulligans_taken: u32) -> bool {
     false
 }
 
+/// The Turbo keep: Doomsday is the only plan. A seven must hold the payoff (or a tutor)
+/// with two black lands, with BB and a look, or with a black source and a real cantrip.
+/// Without the payoff a seven keeps only two cantrips plus the Doomsday mana already in
+/// hand (three black units with a black land among them); a six digs with a cantrip plus
+/// a second look (only cantrips and free cyclers are looks), a five with a lone cantrip.
+/// Interaction alone never keeps. With `tamiyo`, a deterministic T2 flip with a real
+/// cantrip beside her keeps at any size, given a black source or Doomsday to flip toward.
+pub fn turbo_keep(s: &HandSignals, mulligans_taken: u32, tamiyo: bool) -> bool {
+    if s.det_line { return true; }
+    if !s.mana_base() { return false; }
+    let deep = s.deep_looks;
+    let looks = deep + s.free_looks;
+    if s.has_dd
+        && (s.black_lands >= 2 || (s.bb() && looks >= 1) || (s.black_src() && deep >= 1))
+    {
+        return true;
+    }
+    if tamiyo && s.tami_fast_flip && deep >= 1 && (s.black_src() || s.has_dd) {
+        return true;
+    }
+    let dd_mana = s.black_lands >= 1 && s.black_lands + s.petals + s.rituals >= 3;
+    if deep >= 2 && dd_mana && !s.flooded(mulligans_taken) {
+        return true;
+    }
+    if mulligans_taken >= 1 && s.black_src() && !s.flooded(mulligans_taken) && deep >= 1 {
+        if looks >= 2 || mulligans_taken >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Aggressive: the fanatical race bar. Keep only a hand that is a guaranteed-or-nearly
 /// guaranteed fast Doomsday, mulliganing anything speculative. Two ways in:
 ///   1. a DETERMINISTIC line by the cutoff (the solver guarantees it); or
@@ -402,15 +461,26 @@ pub fn should_mulligan(
         };
         return !super::learned_mull::learned_keep(&hand, mulligans_taken, state.on_play, obj);
     }
+    if let MullMode::Ladder { rule, floor } = mode {
+        let size = 7u32.saturating_sub(mulligans_taken);
+        if size <= floor as u32 { return false; }
+        return !super::ladder::qualifies_at_size(state, who, rule, size as usize);
+    }
     if mulligans_taken >= 3 { return false; } // always keep the 4-card hand
     let keep = match mode {
         MullMode::Keep7 => true,
         MullMode::Realistic => realistic_keep(&hand_signals(state, who, cutoff), mulligans_taken),
         MullMode::Aggressive => aggressive_keep(state, who, cutoff),
+        MullMode::Turbo => {
+            let mut s = hand_signals(state, who, cutoff);
+            s.named_air += s.has_tamiyo as u32; // Tamiyo is air to this pilot
+            turbo_keep(&s, mulligans_taken, false)
+        }
+        MullMode::TurboTamiyo => turbo_keep(&hand_signals(state, who, cutoff), mulligans_taken, true),
         MullMode::Breakneck => {
             mulligans_taken >= 2 || recipe::deterministic_send_turn(state, who, cutoff).is_some()
         }
-        MullMode::LearnedSpeed | MullMode::LearnedInteractive => unreachable!(),
+        MullMode::Ladder { .. } | MullMode::LearnedSpeed | MullMode::LearnedInteractive => unreachable!(),
     };
     !keep
 }

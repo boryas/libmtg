@@ -118,7 +118,7 @@ fn main() {
     let deck = deck();
     let base = CaseConfig {
         cutoff: 4, mull: MullMode::Keep7, mull_cutoff: None, on_play: Some(true), car: false,
-        hate: None, play: PlayMode::Unprotected, interact: false, fixed_hand: None,
+        hate: None, play: PlayMode::Unprotected, interact: false, desperation: true, fixed_hand: None,
     };
 
     // A. What do our sevens look like? (Keep7, inert opponent, horizon T4.)

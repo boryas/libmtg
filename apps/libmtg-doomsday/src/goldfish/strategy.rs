@@ -35,6 +35,8 @@ const FORCE_OF_WILL: &str = "Force of Will";
 /// protection plan). We choose their most threatening card via `choose_for_effect`.
 const THOUGHTSEIZE: &str = "Thoughtseize";
 const FATAL_PUSH: &str = "Fatal Push";
+/// Cast only with mana this turn would otherwise waste (see `cheeky_tamiyo`).
+const TAMIYO: &str = "Tamiyo, Inquisitive Student";
 
 fn opp_of(who: PlayerId) -> PlayerId {
     if who == PlayerId::Us { PlayerId::Opp } else { PlayerId::Us }
@@ -76,6 +78,9 @@ pub struct DDGoldfishStrategy {
     interact: bool,
     /// Horizon for the keep/mull rule when it differs from the play `cutoff`.
     mull_cutoff: Option<u32>,
+    /// Plays that destroy a resource for one more look on the cutoff turn (cycling Edge
+    /// of Autumn). Off measures how much of the cast rate they are worth.
+    desperate: bool,
     /// Form of the first seven dealt, recorded for the STATS line.
     form7: Option<super::mull::HandForm>,
     decisions: Vec<String>,
@@ -100,6 +105,7 @@ impl DDGoldfishStrategy {
             strips_done: 0,
             interact: false,
             mull_cutoff: None,
+            desperate: true,
             form7: None,
             decisions: Vec::new(),
         }
@@ -119,6 +125,11 @@ impl DDGoldfishStrategy {
 
     pub fn with_interaction(mut self, on: bool) -> Self {
         self.interact = on;
+        self
+    }
+
+    pub fn with_desperation(mut self, on: bool) -> Self {
+        self.desperate = on;
         self
     }
 
@@ -232,6 +243,21 @@ impl DDGoldfishStrategy {
             return Some(a);
         }
         None
+    }
+
+    /// Cast Tamiyo with mana that would otherwise go unused: only when this window is
+    /// about to pass, and only off lands (a one-shot source spent on her is a Doomsday
+    /// mana spent). Her flip is never pursued; the pilot keeps racing Doomsday.
+    fn cheeky_tamiyo(&mut self, state: &SimState, who: PlayerId, legal: &[LegalAction]) -> Option<LegalAction> {
+        let a = cast_named(state, legal, TAMIYO)?;
+        // Auto-tap may pick any untapped source, so refuse while a non-land one is up.
+        let nonland_source_up = state.permanents_of(who).any(|p| {
+            let untapped = p.bf().map_or(false, |bf| !bf.tapped);
+            untapped && state.def_of(p.id).map_or(false, |d| !d.is_land() && !d.mana_abilities().is_empty())
+        });
+        if nonland_source_up { return None; }
+        self.dlog(format!("T{}: spare mana → Tamiyo", state.current_turn));
+        Some(a)
     }
 
     /// Not castable this turn — develop a black source and dig toward the cutoff.
@@ -470,16 +496,24 @@ fn cast_named(state: &SimState, legal: &[LegalAction], name: &str) -> Option<Leg
 /// for *this* window, if it is available now. The strategy executes the first step
 /// of the freshly-emitted line that is currently legal, so the engine's state
 /// advance + re-emission walks the multi-turn line.
-fn line_step_action(step: recipe::LineStep, legal: &[LegalAction]) -> Option<LegalAction> {
+fn line_step_action(state: &SimState, who: PlayerId, step: recipe::LineStep, legal: &[LegalAction]) -> Option<LegalAction> {
     use recipe::LineStep;
+    if let LineStep::TapForMana(id) = step {
+        return float_mana(state, who, id, legal);
+    }
     let hits = |a: &LegalAction| match step {
         LineStep::PlayLand(id) => matches!(a, LegalAction::LandDrop(x) if *x == id),
         LineStep::CrackFetch(id) => {
             matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == id)
         }
+        LineStep::Cycle(id) => {
+            matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == id)
+        }
+        LineStep::TapForMana(_) => false, // chosen by colour below
         LineStep::CastPetal(id)
         | LineStep::CastRitual(id)
         | LineStep::CastTutor(id)
+        | LineStep::CastCantrip(id)
         | LineStep::CastDoomsday(id) => {
             matches!(a, LegalAction::CastSpell { card_id, .. } if *card_id == id)
         }
@@ -496,7 +530,7 @@ fn follow_line(state: &SimState, who: PlayerId, legal: &[LegalAction], max_turn:
     let line = recipe::deterministic_line(state, who, max_turn)?;
     // A real line may have nothing to do *this* window (it matures next turn) — return
     // an explicit Pass so the caller doesn't fall back as if the emitter failed.
-    Some(line.steps.iter().find_map(|&s| line_step_action(s, legal)).unwrap_or(LegalAction::Pass))
+    Some(line.steps.iter().find_map(|&s| line_step_action(state, who, s, legal)).unwrap_or(LegalAction::Pass))
 }
 
 /// `mana value` of a cost string (digits → generic, each W/U/B/R/G/C → 1).
@@ -609,6 +643,54 @@ fn pursue_car(state: &SimState, who: PlayerId, legal: &[LegalAction]) -> Option<
         return Some(a);
     }
     Some(LegalAction::Pass)
+}
+
+/// A legal free-cycling activation from hand (Street Wraith), if any.
+fn free_cycle(state: &SimState, who: PlayerId, legal: &[LegalAction]) -> Option<LegalAction> {
+    legal.iter()
+        .find(|a| matches!(a, LegalAction::ActivateAbility { source_id, .. }
+            if state.hand_of(who).any(|c| c.id == *source_id)
+                && state.def_of(*source_id).map_or(false, |d| d.has_cycling_draw() && d.cycling_sacrifice_filter().is_none())))
+        .cloned()
+}
+
+/// A cycler that sacrifices a land (Edge of Autumn) is activated only on the cutoff turn
+/// with no guaranteed line, once nothing else is left to do: every untapped land is
+/// tapped for mana first (the pool survives the main phase), then the cycle.
+fn critical_cycle(state: &SimState, who: PlayerId, legal: &[LegalAction]) -> Option<LegalAction> {
+    let cycle = legal.iter().find(|a| matches!(a, LegalAction::ActivateAbility { source_id, .. }
+        if state.hand_of(who).any(|c| c.id == *source_id)
+            && state.def_of(*source_id).map_or(false, |d| d.has_cycling_draw() && d.cycling_sacrifice_filter().is_some())))?;
+    let untapped_land = state.permanents_of(who)
+        .find(|p| !p.bf().is_some_and(|bf| bf.tapped) && state.def_of(p.id).is_some_and(|d| d.is_land()))
+        .map(|p| p.id);
+    Some(untapped_land.and_then(|id| float_mana(state, who, id, legal)).unwrap_or_else(|| cycle.clone()))
+}
+
+/// Mana floated ahead of a sacrifice goes to the consumer already in hand: black for a
+/// ritual or the payoff, else blue for the cantrips.
+fn float_color(state: &SimState, who: PlayerId) -> Color {
+    let black_consumer = state.hand_of(who).any(|c| {
+        matches!(recipe::card_role(state, who, c.id), CardRole::Ritual | CardRole::Payoff)
+    });
+    if black_consumer { Color::Black } else { Color::Blue }
+}
+
+/// The legal activation of `land`'s mana ability making [`float_color`] (a dual exposes
+/// one ability per colour), else any of its mana abilities.
+fn float_mana(state: &SimState, who: PlayerId, land: ObjId, legal: &[LegalAction]) -> Option<LegalAction> {
+    let want = float_color(state, who);
+    let def = state.def_of(land)?;
+    let mut any = None;
+    for a in legal {
+        let LegalAction::ActivateManaAbility { source_id, ability_index } = a else { continue };
+        if *source_id != land { continue; }
+        any.get_or_insert(a.clone());
+        if def.mana_abilities().get(*ability_index).is_some_and(|ma| ma.produces.contains(&want)) {
+            return Some(a.clone());
+        }
+    }
+    any
 }
 
 /// A legal fetch-land activation (sac → search), if any.
@@ -808,6 +890,15 @@ impl Strategy for DDGoldfishStrategy {
                 return a;
             }
         }
+        // 1a) Free cyclers (Street Wraith) are cycled on sight: a free look that no line
+        //     ever needs as a card — except to draw a tutored Doomsday the same turn, so
+        //     a pending tutor line casts the tutor first.
+        if let Some(a) = free_cycle(state, who, legal)
+            .filter(|_| !recipe::tutor_line_pending(state, who, self.cutoff.max(1)))
+        {
+            self.dlog(format!("T{}: cycle", state.current_turn));
+            return a;
+        }
         // 1b) Two-wincon: commit to The Fantasticar as a first-class plan when we hold a
         // car and Doomsday is NOT a ready, faster line (or the car is already in play).
         // The car line is STOCHASTIC — we dig toward it with cantrips + land drops while
@@ -852,6 +943,9 @@ impl Strategy for DDGoldfishStrategy {
             self.dlog(format!("T{}: settle (det-ttd={:?}, min-ttd={:?})", state.current_turn, det, mn));
             // FOLLOW the solved line — execute its next legal step, nothing else.
             if let Some(a) = follow_line(state, who, legal, self.cutoff.max(1)) {
+                if matches!(a, LegalAction::Pass) {
+                    if let Some(t) = self.cheeky_tamiyo(state, who, legal) { return t; }
+                }
                 return a;
             }
             // Emitter gap (an unmodelled source): log it so we can measure how often
@@ -875,15 +969,23 @@ impl Strategy for DDGoldfishStrategy {
             self.dlog(format!("T{}: gamble (min-ttd={:?})", state.current_turn, mn));
             return a;
         }
+        // 3b) Last look on the cutoff turn: a land-sacrificing cycler, after every other
+        //     action is spent (a land it eats is no loss once the turn is the last one).
+        if self.desperate && state.current_turn as u32 == self.cutoff.max(1) && det.is_none() {
+            if let Some(a) = critical_cycle(state, who, legal) {
+                self.dlog(format!("T{}: critical-turn cycle", state.current_turn));
+                return a;
+            }
+        }
         // 4) No by-cutoff line and nothing left to dig — follow a slower deterministic
         //    line if one exists (better late than never), unless a protected mode is still
         //    refusing the naked send.
         if !block_send {
             if let Some(a) = follow_line(state, who, legal, FALLBACK_HORIZON) {
-                return a;
+                if !matches!(a, LegalAction::Pass) { return a; }
             }
         }
-        LegalAction::Pass
+        self.cheeky_tamiyo(state, who, legal).unwrap_or(LegalAction::Pass)
     }
 
     fn take_mulligan(&mut self, state: &SimState, mulligans_taken: u32) -> bool {
@@ -927,6 +1029,22 @@ impl Strategy for DDGoldfishStrategy {
             }
         }
         mull
+    }
+
+    /// See [`float_color`].
+    fn choose_mana_color(&mut self, state: &SimState, _who: PlayerId, _source_id: ObjId, produces: &[Color]) -> Option<Color> {
+        let want = float_color(state, self.player_id);
+        produces.iter().copied().find(|&c| c == want).or_else(|| produces.first().copied())
+    }
+
+    /// A sacrifice cost (Edge of Autumn's land) takes a tapped permanent first — its mana
+    /// is already in the pool — then the land the line values least.
+    fn sacrifice_choice(&mut self, _who: PlayerId, candidates: &[ObjId], state: &SimState) -> Option<ObjId> {
+        let who = self.player_id;
+        candidates.iter().copied().min_by_key(|&id| {
+            let tapped = state.permanents_of(who).any(|p| p.id == id && p.bf().is_some_and(|bf| bf.tapped));
+            (!tapped, land_priority(recipe::card_role(state, who, id)))
+        })
     }
 
     // ── Cantrip / selection resolution: driven by the solver ──────────────────
@@ -1017,10 +1135,18 @@ impl Strategy for DDGoldfishStrategy {
             // tutor's pip) over a same-priority off-colour land (Underground Sea vs a
             // plain Swamp both rank as untapped-black, but only the Sea pays the pip).
             // Ties (objective-indifferent) break on land priority — untapped first.
+            // The land enters NOW (no land drop): the guaranteed turn it leaves is the
+            // first key — a Sea pays a tutor's pip this turn, a Swamp does not.
+            let det_entering = |id: ObjId| {
+                let key = state.objects.get(&id).map(|o| o.catalog_key.clone()).unwrap_or_default();
+                recipe::deterministic_cast_turn_entering(state, who, &key, self.cutoff.max(1))
+                    .map_or(0i32, |t| self.cutoff.max(1) as i32 + 1 - t as i32)
+            };
             choices.iter().copied().max_by(|&a, &b| {
-                self.candidate_p(state, a, false)
-                    .partial_cmp(&self.candidate_p(state, b, false))
-                    .unwrap_or(Ordering::Equal)
+                det_entering(a).cmp(&det_entering(b))
+                    .then_with(|| self.candidate_p(state, a, false)
+                        .partial_cmp(&self.candidate_p(state, b, false))
+                        .unwrap_or(Ordering::Equal))
                     // Tie-break on min-ttd (lower = faster): separates a Sea (pays the pip
                     // sooner) from a same-priority Swamp where P(cast) saturates equal.
                     .then_with(|| self.candidate_ttd(state, b, false)
@@ -1207,6 +1333,10 @@ impl Strategy for DDGoldfishStrategy {
                 .iter()
                 .map(|&i| cards[i].0)
                 .collect();
+        }
+        if let MullMode::Ladder { rule, .. } = self.mull_mode {
+            let size = state.hand_of(who).count().saturating_sub(n);
+            return super::ladder::bottom_for(state, who, rule, size);
         }
         let hand: Vec<ObjId> = state.hand_of(who).map(|c| c.id).collect();
         let mut bottom: Vec<ObjId> = hand.iter().copied().filter(|&id| !self.card_needed(state, id)).collect();

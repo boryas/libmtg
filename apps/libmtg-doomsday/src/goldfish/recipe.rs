@@ -14,10 +14,9 @@
 //!      arithmetic — exact for the all-black DD goal (`BBB`, Dark Ritual's `B`).
 //!   3. A ritual is "needs a 1-black seed → yields 3" (Dark Ritual shape), read
 //!      from `added_mana_on_resolve`; richer ritual costs aren't modelled.
-//!   4. Fetch type-matching is assumed: a fetch reaches black iff the deck has
-//!      an untapped black land. Exact for this manabase; target depletion isn't
-//!      counted. The real version grounds the fetch's search filter against the
-//!      library via `obj_matches`.
+//!   4. A fetch's search filter is grounded against the library (`fetch_finds`),
+//!      but target depletion isn't counted: two fetches may both claim the last
+//!      Underground Sea.
 //!
 //! Even so, every capability below is *read structurally from IR* (never a card
 //! name, except the payoff's identity), and the chaining is the real backward
@@ -41,7 +40,7 @@ const FORCE_OF_WILL: &str = "Force of Will";
 /// for Doomsday. SPIKE: this conservatively drops *all* conditional sources;
 /// the production version evaluates the condition (board-state gates like
 /// metalcraft can still qualify, casting-spell gates like Cavern's don't).
-fn produces_color(def: &CardDef, color: Color) -> bool {
+pub(super) fn produces_color(def: &CardDef, color: Color) -> bool {
     def.mana_abilities().iter().any(|ma| {
         matches!(ma.source_zone, SourceZone::Battlefield)
             && ma.timing == ActivationTiming::Default
@@ -84,7 +83,7 @@ fn oneshot_produces_color(def: &CardDef, color: Color) -> bool {
 
 /// A spell that adds black on resolution (a "ritual", generically — Dark Ritual,
 /// not by name). Read from the structured `added_mana_on_resolve`.
-fn is_black_ritual(def: &CardDef) -> bool {
+pub(super) fn is_black_ritual(def: &CardDef) -> bool {
     match def.added_mana_on_resolve() {
         Some(out) => out.colors.as_ref().map_or(true, |cs| cs.contains(&Color::Black)),
         None => false,
@@ -132,8 +131,23 @@ fn is_free_black_artifact(def: &CardDef) -> bool {
     is_free_artifact_of_color(def, Color::Black)
 }
 
-fn is_fetch(def: &CardDef) -> bool {
+pub(super) fn is_fetch(def: &CardDef) -> bool {
     def.is_land() && def.abilities().iter().any(|a| a.is_fetch_ability())
+}
+
+/// Grounds a fetch against the library: some land its search filter matches satisfies
+/// `want` (Marsh Flats finds no blue source; Polluted Delta finds no Plains).
+fn fetch_finds(state: &SimState, who: PlayerId, def: &CardDef, want: impl Fn(&CardDef) -> bool) -> bool {
+    let Some(filter) = def.fetch_filter() else { return false };
+    state.library_of(who).any(|c| {
+        obj_matches(filter, c.id, state)
+            && state.catalog.get(&c.catalog_key).is_some_and(|d| d.is_land() && want(d))
+    })
+}
+
+/// A fetch that can find an untapped source of `color`.
+pub(super) fn fetch_reaches_color(state: &SimState, who: PlayerId, def: &CardDef, color: Color) -> bool {
+    fetch_finds(state, who, def, |d| produces_color(d, color) && !d.enters_tapped())
 }
 
 // ── The available black-producing capabilities, projected from a state ───────
@@ -155,6 +169,9 @@ struct Caps {
     /// + in-play fetches (each cracks into a renewable land). The untapped-state
     /// these spend is restored every untap step → available every turn.
     renew_inplay: u32,
+    /// Renewable black sources in play but TAPPED now (spent this turn, or a tapland
+    /// played this turn): nothing this turn, back from the next untap on.
+    renew_tapped_inplay: u32,
     /// Renewable black tap-lands in hand that enter UNTAPPED (Sea/Swamp,
     /// fetch→untapped): a land drop turns them into renewable capacity, usable the
     /// turn played.
@@ -176,21 +193,16 @@ struct Caps {
     other_untapped: u32,
     other_tapped: u32,
     other_inplay: u32,
+    other_tapped_inplay: u32,
+    /// Mana already in the pool: black / other. Spendable this turn only (the pool
+    /// drains at the end of the phase), so it counts toward turn 1 alone.
+    floating_black: u32,
+    floating_other: u32,
     /// Is the once-per-turn land drop still available THIS turn?
     land_drop: bool,
-}
-
-fn library_has_target_color(state: &SimState, who: PlayerId, color: Color) -> bool {
-    state.library_of(who).any(|c| {
-        state
-            .catalog
-            .get(&c.catalog_key)
-            .is_some_and(|d| d.is_land() && produces_color(d, color) && !d.enters_tapped())
-    })
-}
-
-fn library_has_black_target(state: &SimState, who: PlayerId) -> bool {
-    library_has_target_color(state, who, Color::Black)
+    /// Early land-drop slots already spoken for by an UNTAPPED land the plan needs on
+    /// that turn (a tutor's pip source): taplands can't take them.
+    reserved_early: u32,
 }
 
 /// Depth (0-based, 0 = next draw) of Doomsday within the KNOWN top of the library,
@@ -215,20 +227,27 @@ fn project(state: &SimState, who: PlayerId) -> Caps {
 /// staged on top of the library, cracking a fetch would scatter it, so that mana is
 /// not available to that line.
 fn project_inner(state: &SimState, who: PlayerId, count_fetches: bool) -> Caps {
+    let pool = &state.player(who).pool;
     let mut c = Caps {
         land_drop: state.player(who).lands_played_this_turn < 1,
+        floating_black: pool.b.max(0) as u32,
+        floating_other: (pool.total - pool.b).max(0) as u32,
         ..Default::default()
     };
-    let fetch_target = library_has_black_target(state, who);
-    let use_fetch = |def: &CardDef| count_fetches && is_fetch(def) && fetch_target;
+    let use_fetch = |def: &CardDef| count_fetches && fetch_reaches_color(state, who, def, Color::Black);
 
     // In play: classify each untapped black source by what its cost consumes —
     // one-shot (sac → pool) vs renewable (tap, or a fetch that becomes a land).
     for perm in state.permanents_of(who) {
+        let Some(def) = state.def_of(perm.id) else { continue };
         if perm.bf().is_some_and(|bf| bf.tapped) {
+            if renewable_produces_color(def, Color::Black) {
+                c.renew_tapped_inplay += 1;
+            } else if produces_nonblack_mana(def) {
+                c.other_tapped_inplay += 1;
+            }
             continue;
         }
-        let Some(def) = state.def_of(perm.id) else { continue };
         if oneshot_produces_color(def, Color::Black) {
             c.pool += 1;
         } else if renewable_produces_color(def, Color::Black) || use_fetch(def) {
@@ -394,11 +413,12 @@ fn cost_on_turn(c: &Caps, cost: &ManaCost, turn: u32, pool: u32) -> bool {
         .map(|(_, n)| *n)
         .sum();
     let gen = cost.generic + non_black_colored;
+    let (fb, fo) = if turn == 1 { (c.floating_black, c.floating_other) } else { (0, 0) };
     reach_mana(
         blk as i32,
         gen as i32,
-        renew_black_by_turn(c, turn) + pool,
-        other_online_by_turn(c, turn),
+        renew_black_by_turn(c, turn) + pool + fb,
+        other_online_by_turn(c, turn) + fo,
         c.ritual_gp,
     )
 }
@@ -413,11 +433,17 @@ fn cost_on_turn(c: &Caps, cost: &ManaCost, turn: u32, pool: u32) -> bool {
 /// tapland needs an "early" slot (a turn before `turn`) to have untapped in time;
 /// untapped lands are online the turn they're played.
 fn online_lands(untapped: u32, tapped: u32, land_drop: bool, turn: u32) -> u32 {
+    online_lands_reserving(untapped, tapped, land_drop, turn, 0)
+}
+
+/// [`online_lands`] with `reserved` early slots that must go to untapped lands (see
+/// `Caps::reserved_early`): taplands get only the remaining early slots.
+fn online_lands_reserving(untapped: u32, tapped: u32, land_drop: bool, turn: u32, reserved: u32) -> u32 {
     let drops = turn.saturating_sub(1) + land_drop as u32;
     if drops == 0 {
         return 0;
     }
-    let early = drops - 1;
+    let early = (drops - 1).saturating_sub(reserved);
     (untapped + tapped.min(early)).min(drops)
 }
 
@@ -425,7 +451,10 @@ fn online_lands(untapped: u32, tapped: u32, land_drop: bool, turn: u32) -> u32 {
 /// sources plus black tap-lands deployable and online by then. Excludes the
 /// one-shot pool — that's a consumable threaded separately.
 fn renew_black_by_turn(c: &Caps, turn: u32) -> u32 {
-    c.renew_inplay + online_lands(c.untapped_lands, c.tapped_lands, c.land_drop, turn)
+    let back = if turn >= 2 { c.renew_tapped_inplay } else { 0 };
+    c.renew_inplay
+        + back
+        + online_lands_reserving(c.untapped_lands, c.tapped_lands, c.land_drop, turn, c.reserved_early)
 }
 
 /// NON-black renewable mana online by turn `turn` (for paying ritual generic pips).
@@ -434,14 +463,57 @@ fn renew_black_by_turn(c: &Caps, turn: u32) -> u32 {
 /// non-black mana available — e.g. Swamp + Island gives 1 black / 0 other on turn 1,
 /// 1 black / 1 other on turn 2.
 fn other_online_by_turn(c: &Caps, turn: u32) -> u32 {
-    let black_lands = online_lands(c.untapped_lands, c.tapped_lands, c.land_drop, turn);
-    let total_lands = online_lands(
+    let black_lands =
+        online_lands_reserving(c.untapped_lands, c.tapped_lands, c.land_drop, turn, c.reserved_early);
+    let total_lands = online_lands_reserving(
         c.untapped_lands + c.other_untapped,
         c.tapped_lands + c.other_tapped,
         c.land_drop,
         turn,
+        c.reserved_early,
     );
-    c.other_inplay + total_lands.saturating_sub(black_lands)
+    let back = if turn >= 2 { c.other_tapped_inplay } else { 0 };
+    c.other_inplay + back + total_lands.saturating_sub(black_lands)
+}
+
+/// `c` with one renewable source spent this turn (a tutor's pip): the source comes back
+/// next untap. A source still in hand also uses up this turn's land drop. Black-capable
+/// sources go first — the pessimistic choice when the pip could have come from an Island.
+fn tap_one_renewable(c: &Caps) -> Caps {
+    let mut d = *c;
+    if d.renew_inplay > 0 {
+        d.renew_inplay -= 1;
+        d.renew_tapped_inplay += 1;
+    } else if d.untapped_lands > 0 && d.land_drop {
+        d.untapped_lands -= 1;
+        d.renew_tapped_inplay += 1;
+        d.land_drop = false;
+    } else if d.other_inplay > 0 {
+        d.other_inplay -= 1;
+        d.other_tapped_inplay += 1;
+    } else if d.other_untapped > 0 && d.land_drop {
+        d.other_untapped -= 1;
+        d.other_tapped_inplay += 1;
+        d.land_drop = false;
+    }
+    d
+}
+
+/// The deterministic BBB turn the hand is left with after playing one land this turn
+/// (`tapped` = one that enters tapped) — how the emitter orders a line's land drops.
+fn bbb_turn_after_drop(c: &Caps, tapped: bool, max_turn: u32) -> Option<u32> {
+    let mut d = *c;
+    d.land_drop = false;
+    if tapped {
+        if d.tapped_lands == 0 { return None; }
+        d.tapped_lands -= 1;
+        d.renew_tapped_inplay += 1;
+    } else {
+        if d.untapped_lands == 0 { return None; }
+        d.untapped_lands -= 1;
+        d.renew_inplay += 1;
+    }
+    bbb_turn(&d, max_turn, d.pool)
 }
 
 /// Can BBB (3 black) be produced on turn `turn` with `pool` one-shot tokens still
@@ -528,6 +600,16 @@ fn payoff_tutor_pip(state: &SimState, who: PlayerId) -> Option<Color> {
 /// a later demand. The one-shot pool is deliberately EXCLUDED here: a pool token
 /// paying the pip is consumed, so it's charged against BBB in `deterministic_cast_turn`,
 /// not double-counted as a standing source.
+/// An untapped renewable source of `color` (or a fetch that can find one) already in play.
+fn renewable_color_inplay(state: &SimState, who: PlayerId, color: Color) -> bool {
+    state.permanents_of(who).any(|perm| {
+        !perm.bf().is_some_and(|bf| bf.tapped)
+            && state.def_of(perm.id).is_some_and(|def| {
+                renewable_produces_color(def, color) || fetch_reaches_color(state, who, def, color)
+            })
+    })
+}
+
 fn renew_color_turn(
     state: &SimState,
     who: PlayerId,
@@ -536,15 +618,7 @@ fn renew_color_turn(
     extra: &[&str],
 ) -> Option<u32> {
     let land_drop = state.player(who).lands_played_this_turn < 1;
-    let fetch_target = library_has_target_color(state, who, color);
-    // A renewable colour source already in play → online right now (turn 1).
-    let inplay = state.permanents_of(who).any(|perm| {
-        !perm.bf().is_some_and(|bf| bf.tapped)
-            && state
-                .def_of(perm.id)
-                .is_some_and(|def| renewable_produces_color(def, color) || (is_fetch(def) && fetch_target))
-    });
-    if inplay {
+    if renewable_color_inplay(state, who, color) {
         return Some(1);
     }
     // Otherwise the earliest turn a renewable colour tap-land in hand — plus any
@@ -556,7 +630,7 @@ fn renew_color_turn(
         if !def.is_land() {
             return;
         }
-        if is_fetch(def) && fetch_target {
+        if fetch_reaches_color(state, who, def, color) {
             untapped += 1;
         } else if renewable_produces_color(def, color) {
             if def.enters_tapped() {
@@ -577,6 +651,59 @@ fn renew_color_turn(
         }
     }
     (1..=max_turn).find(|&t| online_lands(untapped, tapped, land_drop, t) >= 1)
+}
+
+// ── Drawing a staged card this turn ──────────────────────────────────────────
+//
+// A library-top tutor's payoff normally arrives on the next draw step. Two cards in
+// hand draw it THIS turn instead: a free cycler (Street Wraith), or a `{U}` cantrip
+// that draws (Ponder keeps it on top and draws; Brainstorm/Consider draw it) paid from
+// the one-shot pool. That is how a Personal Tutor hand can be a turn-1 Doomsday.
+
+/// Immediate-draw options in hand: `free` = a no-mana cycler; `u_cantrip` = a `{U}`
+/// draw spell (its mana must come from somewhere the line can spare). `free_sacrifices`:
+/// the free cycler sacrifices a permanent (Edge of Autumn's land), so the line must cast
+/// on the turn it cycles — the land's mana is tapped first, and it is gone afterwards.
+#[derive(Clone, Copy, Default)]
+struct ImmediateDraw {
+    free: Option<ObjId>,
+    free_sacrifices: bool,
+    u_cantrip: Option<ObjId>,
+}
+
+fn immediate_draws(state: &SimState, who: PlayerId) -> ImmediateDraw {
+    let mut im = ImmediateDraw::default();
+    for card in state.hand_of(who) {
+        let Some(def) = state.catalog.get(&card.catalog_key) else { continue };
+        if def.has_free_cycling_draw() && sacrifice_cycler_payable(state, who, def) {
+            // A cycler that keeps the lands is preferred over one that eats a land.
+            let sacrifices = def.cycling_sacrifice_filter().is_some();
+            if im.free.is_none() || (im.free_sacrifices && !sacrifices) {
+                im.free = Some(card.id);
+                im.free_sacrifices = sacrifices;
+            }
+        } else if !def.is_land() && def.digs_on_resolve() && def.mana_cost().trim() == "U" {
+            im.u_cantrip.get_or_insert(card.id);
+        }
+    }
+    im
+}
+
+/// A cycler whose cost sacrifices a permanent needs one: in play now, or a land in hand
+/// with the land drop still available.
+fn sacrifice_cycler_payable(state: &SimState, who: PlayerId, def: &CardDef) -> bool {
+    let Some(filter) = def.cycling_sacrifice_filter() else { return true };
+    state.permanents_of(who).any(|p| obj_matches(filter, p.id, state))
+        || (state.player(who).lands_played_this_turn < 1
+            && state.hand_of(who).any(|c| {
+                state.catalog.get(&c.catalog_key).is_some_and(|d| d.is_land()) && obj_matches(filter, c.id, state)
+            }))
+}
+
+/// Whether a free cycler drawing on turn 1 serves a cast on turn `b`: always, unless it
+/// sacrifices a land the later turns' mana needs.
+fn free_draw_serves(im: &ImmediateDraw, b: u32) -> bool {
+    !im.free_sacrifices || b == 1
 }
 
 // ── The functions ────────────────────────────────────────────────────────────
@@ -636,6 +763,26 @@ pub fn deterministic_cast_turn(state: &SimState, who: PlayerId, max_turn: u32) -
     deterministic_cast_turn_ex(state, who, &[], max_turn)
 }
 
+/// Resources a line of digging has already committed this turn, for a state whose
+/// hand no longer holds the sources it spent (see `goldfish::oracle`): mana left
+/// floating and whether the land drop is gone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub floating_black: u32,
+    pub floating_other: u32,
+    pub land_drop_used: bool,
+}
+
+/// [`deterministic_cast_turn`] after `spent`.
+pub fn deterministic_cast_turn_spent(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) -> Option<u32> {
+    let mut c = project(state, who);
+    c.floating_black += spent.floating_black;
+    c.floating_other += spent.floating_other;
+    c.land_drop &= !spent.land_drop_used;
+    let has_dd = state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY);
+    det_turn_from_caps(state, who, c, has_dd, &[], None, max_turn)
+}
+
 /// [`deterministic_cast_turn`] with `extra` cards hypothetically acquired into hand
 /// (a dig / fetch target under evaluation). `extra` is folded into the mana caps AND
 /// threaded into the pip check, so e.g. a fetched Underground Sea is recognised as
@@ -654,7 +801,40 @@ fn deterministic_cast_turn_ex(
             fold_known_card(&mut c, &mut has_dd, def, key);
         }
     }
+    det_turn_from_caps(state, who, c, has_dd, extra, None, max_turn)
+}
 
+/// [`deterministic_cast_turn`] if `land` entered the battlefield right now (a fetch
+/// target under evaluation): it is online mana this turn without a land drop, and pays
+/// a tutor's pip itself if it makes that colour.
+pub fn deterministic_cast_turn_entering(
+    state: &SimState,
+    who: PlayerId,
+    land: &str,
+    max_turn: u32,
+) -> Option<u32> {
+    let def = state.catalog.get(land)?;
+    let mut c = project(state, who);
+    if produces_black(def) {
+        if def.enters_tapped() { c.renew_tapped_inplay += 1 } else { c.renew_inplay += 1 }
+    } else if produces_nonblack_mana(def) {
+        if def.enters_tapped() { c.other_tapped_inplay += 1 } else { c.other_inplay += 1 }
+    }
+    let has_dd = state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY);
+    det_turn_from_caps(state, who, c, has_dd, &[], Some(def), max_turn)
+}
+
+/// The three deterministic lines over projected capabilities `c`. `entering` is a land
+/// arriving in play this instant (see [`deterministic_cast_turn_entering`]).
+fn det_turn_from_caps(
+    state: &SimState,
+    who: PlayerId,
+    c: Caps,
+    has_dd: bool,
+    extra: &[&str],
+    entering: Option<&CardDef>,
+    max_turn: u32,
+) -> Option<u32> {
     // Direct: DD in hand, earliest turn BBB is up with the full pool.
     let direct = if has_dd { bbb_turn(&c, max_turn, c.pool) } else { None };
 
@@ -663,12 +843,23 @@ fn deterministic_cast_turn_ex(
     // The mana must NOT shuffle (cracking a fetch would scatter the staged top), so
     // BBB is reckoned over non-fetch capabilities. Known-top is 0 in a fresh opening
     // hand, so this never fires for a mulligan (no hidden-info / hypergeometric leak).
+    let im = immediate_draws(state, who);
     let staged = match payoff_known_depth(state, who) {
         Some(d) if !has_dd => {
             let nf = project_inner(state, who, false);
-            bbb_turn(&nf, max_turn, nf.pool)
-                .map(|b| b.max(d + 2))
-                .filter(|&t| t <= max_turn)
+            let natural = bbb_turn(&nf, max_turn, nf.pool).map(|b| b.max(d + 2));
+            // The top card can be drawn now by a free cycler, or by a `{U}` cantrip
+            // paid with a pool token the BBB then goes without.
+            let now = if d == 0 {
+                let free = im.free.and_then(|_| bbb_turn(&nf, max_turn, nf.pool)).filter(|&b| free_draw_serves(&im, b));
+                let cantrip = im.u_cantrip
+                    .filter(|_| nf.pool >= 1)
+                    .and_then(|_| bbb_turn(&nf, max_turn, nf.pool - 1));
+                [free, cantrip].into_iter().flatten().min()
+            } else {
+                None
+            };
+            [natural, now].into_iter().flatten().min().filter(|&t| t <= max_turn)
         }
         _ => None,
     };
@@ -681,22 +872,169 @@ fn deterministic_cast_turn_ex(
             }
         };
         // Pay the pip with a RENEWABLE source: pool intact, but the pip (hence the
-        // draw) is bounded by when that source comes online.
-        if let Some(s) = renew_color_turn(state, who, pip, max_turn, extra) {
-            if let Some(b) = bbb_turn(&c, max_turn, c.pool) {
+        // draw) is bounded by when that source comes online. A source that is not yet
+        // in play gets there by a land drop on turn `s` — an early slot of the BBB
+        // schedule that an untapped land now occupies, so taplands can't have it.
+        let entering_pays = entering.is_some_and(|d| renewable_produces_color(d, pip) && !d.enters_tapped());
+        let pip_turn = if entering_pays { Some(1) } else { renew_color_turn(state, who, pip, max_turn, extra) };
+        if let Some(s) = pip_turn {
+            let mut cr = c;
+            if !entering_pays && !renewable_color_inplay(state, who, pip) {
+                cr.reserved_early += 1;
+            }
+            if let Some(b) = bbb_turn(&cr, max_turn, cr.pool) {
                 consider((s + 1).max(b));
+            }
+            // Drawn the same turn by a free cycler, or by a `{U}` cantrip off a pool
+            // token: Doomsday is cast on turn `s` itself, so the pip source — tapped
+            // for the tutor — is not part of that turn's BBB.
+            let tapped_for_pip = tap_one_renewable(&cr);
+            if im.free.is_some() && bbb_on_turn(&tapped_for_pip, s, tapped_for_pip.pool) {
+                consider(s);
+            }
+            if im.u_cantrip.is_some()
+                && tapped_for_pip.pool >= 1
+                && bbb_on_turn(&tapped_for_pip, s, tapped_for_pip.pool - 1)
+            {
+                consider(s);
             }
         }
         // Pay the pip with a ONE-SHOT pool token (turn 1): the pool loses one.
         if c.pool >= 1 {
             if let Some(b) = bbb_turn(&c, max_turn, c.pool - 1) {
                 consider(2u32.max(b));
+                if im.free.is_some() && free_draw_serves(&im, b) {
+                    consider(b);
+                }
+            }
+            if im.u_cantrip.is_some() && c.pool >= 2 {
+                if let Some(b) = bbb_turn(&c, max_turn, c.pool - 2) {
+                    consider(b);
+                }
             }
         }
         best
     });
 
     [direct, tutor, staged].into_iter().flatten().min()
+}
+
+// ── Protected deterministic lines (held protection, no draws) ─────────────────
+
+/// Which held cards can defend a deterministic Doomsday line. Daze and the Forces are
+/// alt-cost spells, so they never touch the line's mana; a strip costs `{B}` and is only
+/// counted when the line can pay it without slipping (see [`deterministic_protected_cast`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldProtection {
+    /// Daze with Island access — the line's own Underground Sea qualifies (tap it for the
+    /// cast, bounce it to Daze).
+    pub daze: bool,
+    /// Force of Will / Negation plus a blue nonland card to pitch that the line does not
+    /// spend (a tutor line's Personal Tutor is spent).
+    pub force: bool,
+    /// Thoughtseize / Duress plus a spare `{B}` payable no later than the cast.
+    pub strip: bool,
+}
+
+impl HeldProtection {
+    pub fn any(&self) -> bool {
+        self.daze || self.force || self.strip
+    }
+}
+
+/// A sorcery costing exactly `{B}` that makes the opponent discard (Thoughtseize, Duress).
+fn is_black_strip(def: &CardDef) -> bool {
+    def.mana_cost().trim() == "B" && def.strips_opponent_on_resolve()
+}
+
+/// Can the line that casts Doomsday on turn `t` also pay a strip's `{B}` by then? Either
+/// `BBBB` is up on the cast turn, or a renewable black source was online a turn earlier
+/// (tapped then, untapped again for the cast). A tutor line's pip-paying land is busy on
+/// its turn, so the early source must be a second one; a pip paid from the one-shot pool
+/// (no renewable blue source) also leaves one token fewer for the cast turn.
+fn strip_payable_on(state: &SimState, who: PlayerId, c: &Caps, has_dd: bool, t: u32) -> bool {
+    if has_dd {
+        return cost_on_turn(c, &ManaCost::parse("BBBB"), t, c.pool)
+            || (t >= 2 && renew_black_by_turn(c, t - 1) >= 1 && bbb_on_turn(c, t, c.pool));
+    }
+    let renewable_pip = renew_color_turn(state, who, Color::Blue, t, &[]).is_some();
+    let pool = if renewable_pip { c.pool } else { c.pool.saturating_sub(1) };
+    // Tutor cast on an earlier turn: its pip source is back for the cast turn.
+    let earlier = t >= 2
+        && (cost_on_turn(c, &ManaCost::parse("BBBB"), t, pool)
+            || (renew_black_by_turn(c, t - 1) >= 2 && bbb_on_turn(c, t, pool)));
+    // Tutor cast on the cast turn itself (drawn at once — see `immediate_draws`): the
+    // pip source is tapped, and a cantrip draw spends a pool token too.
+    let im = immediate_draws(state, who);
+    let same_turn = (im.free.is_some() || im.u_cantrip.is_some()) && {
+        let mut d = if renewable_pip { tap_one_renewable(c) } else { *c };
+        let mut pool = pool;
+        if im.free.is_none() {
+            pool = pool.saturating_sub(1);
+        }
+        d.pool = pool;
+        cost_on_turn(&d, &ManaCost::parse("BBBB"), t, pool)
+    };
+    earlier || same_turn
+}
+
+/// Earliest turn `≤ max_turn` of a deterministic Doomsday line (see
+/// [`deterministic_cast_turn`]) that also leaves a usable protection piece in hand, with
+/// the pieces. Daze/Force protect the earliest line as is; a strip may push the cast a
+/// turn later (strip turn 1, Doomsday turn 2) and is reported at the first turn it fits.
+pub fn deterministic_protected_cast(
+    state: &SimState,
+    who: PlayerId,
+    max_turn: u32,
+) -> Option<(u32, HeldProtection)> {
+    let t = deterministic_cast_turn(state, who, max_turn)?;
+    let has_dd = state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY);
+    let defs: Vec<&CardDef> =
+        state.hand_of(who).filter_map(|c| state.catalog.get(&c.catalog_key)).collect();
+    let count = |name: &str| state.hand_of(who).filter(|c| c.catalog_key == name).count() as u32;
+
+    let daze = count(DAZE) >= 1 && island_access_count(state, who) >= 1;
+
+    let forces = count(FORCE_OF_WILL) + count("Force of Negation");
+    let blue_nonland = defs.iter().filter(|d| !d.is_land() && d.is_blue()).count() as u32;
+    // The pitch pool is every blue nonland card minus the Force itself and, on a tutor
+    // line, minus the tutor the line casts.
+    let spent_blue = if has_dd { 0 } else { 1 };
+    let force = forces >= 1 && blue_nonland >= 2 + spent_blue;
+
+    let holds_strip = defs.iter().any(|d| is_black_strip(d));
+    let c = project(state, who);
+    let strip_turn = if holds_strip {
+        (t..=max_turn).find(|&tt| {
+            let line_by_tt = if has_dd {
+                bbb_on_turn(&c, tt, c.pool)
+            } else {
+                deterministic_cast_turn(state, who, tt).is_some()
+            };
+            line_by_tt && strip_payable_on(state, who, &c, has_dd, tt)
+        })
+    } else {
+        None
+    };
+
+    let turn = if daze || force { Some(t) } else { strip_turn }?;
+    let strip = strip_turn.is_some_and(|s| s <= turn);
+    Some((turn, HeldProtection { daze, force, strip }))
+}
+
+/// Islands, or fetches that can find one, in play or hand — what a Daze can bounce once
+/// the line is on the board.
+fn island_access_count(state: &SimState, who: PlayerId) -> u32 {
+    let island_access = |d: &CardDef| d.is_island() || fetch_finds(state, who, d, |l| l.is_island());
+    let in_play = state
+        .permanents_of(who)
+        .filter(|p| state.def_of(p.id).map_or(false, |d| island_access(d)))
+        .count() as u32;
+    let in_hand = state
+        .hand_of(who)
+        .filter(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| island_access(d)))
+        .count() as u32;
+    in_play + in_hand
 }
 
 // ── The Fantasticar: backward solver for the "pop the car" line ──────────────
@@ -1079,6 +1417,11 @@ pub enum LineStep {
     CastRitual(ObjId),
     /// Cast the payoff tutor (Personal Tutor) → Doomsday on top of the library.
     CastTutor(ObjId),
+    /// Tap a land in play for mana ahead of a cycler that sacrifices it.
+    TapForMana(ObjId),
+    /// Draw the staged Doomsday now: cycle a free cycler, or cast a `{U}` cantrip.
+    Cycle(ObjId),
+    CastCantrip(ObjId),
     /// Cast Doomsday.
     CastDoomsday(ObjId),
 }
@@ -1099,6 +1442,7 @@ struct SourceIds {
     hand_untapped: Vec<ObjId>, // black untapped land in hand (land drop, online when played)
     hand_fetch: Vec<ObjId>,    // fetch in hand (land drop → crack → untapped black)
     hand_tapped: Vec<ObjId>,   // black tapland in hand (land drop, online next turn)
+    hand_other: Vec<ObjId>,    // non-black mana land in hand (Island, Cavern): generic pips / a blue pip
     petals_inplay: Vec<ObjId>, // one-shot pool already in play (spent at Doomsday's cost)
     petals_hand: Vec<ObjId>,   // Lotus Petal in hand (cast 0 → pool)
     rituals: Vec<ObjId>,       // Dark Ritual in hand
@@ -1106,7 +1450,7 @@ struct SourceIds {
 
 fn source_ids(state: &SimState, who: PlayerId) -> SourceIds {
     let mut s = SourceIds::default();
-    let fetch_target = library_has_black_target(state, who);
+    let fetch_black = |def: &CardDef| fetch_reaches_color(state, who, def, Color::Black);
     for perm in state.permanents_of(who) {
         if perm.bf().is_some_and(|bf| bf.tapped) {
             continue;
@@ -1116,7 +1460,7 @@ fn source_ids(state: &SimState, who: PlayerId) -> SourceIds {
             s.petals_inplay.push(perm.id);
         } else if renewable_produces_color(def, Color::Black) {
             s.renew_inplay.push(perm.id);
-        } else if is_fetch(def) && fetch_target {
+        } else if fetch_black(def) {
             s.inplay_fetch.push(perm.id);
         }
     }
@@ -1130,7 +1474,7 @@ fn source_ids(state: &SimState, who: PlayerId) -> SourceIds {
                 s.petals_hand.push(card.id);
             }
         } else if def.is_land() {
-            if is_fetch(def) && fetch_target {
+            if fetch_black(def) {
                 s.hand_fetch.push(card.id);
             } else if produces_black(def) {
                 if def.enters_tapped() {
@@ -1138,11 +1482,16 @@ fn source_ids(state: &SimState, who: PlayerId) -> SourceIds {
                 } else {
                     s.hand_untapped.push(card.id);
                 }
+            } else if produces_nonblack_mana(def) {
+                s.hand_other.push(card.id);
             }
         } else if is_black_ritual(def) {
             s.rituals.push(card.id);
         }
     }
+    // Cheapest seed first: the reachability solve fires the `{B}` ritual before a
+    // `{1}{B}` one, and the emitter casts `rituals[0]`.
+    s.rituals.sort_by_key(|&id| state.def_of(id).map_or(9, ritual_generic_cost));
     s
 }
 
@@ -1211,9 +1560,28 @@ pub fn deterministic_line(state: &SimState, who: PlayerId, max_turn: u32) -> Opt
     // can't). Fetches are skipped while a card is staged on top (a shuffle would scatter
     // it — see `staged` above). The strategy re-derives the line every window, so this
     // sequences the multi-turn line one drop at a time.
+    // A tapland must take an early slot of the schedule (`online_lands`), so when the
+    // hand holds both kinds the drop that leaves the earlier BBB turn goes first
+    // (ties → untapped: it also pays a pip or a dig now). The tutor line keeps
+    // untapped-first: its pip is due this turn.
+    let caps = project(state, who);
+    let tapped_first = dd.is_some()
+        && land_drop
+        && !s.hand_tapped.is_empty()
+        && (s.hand_untapped.len() + hand_fetch.len()) > 0
+        && match (bbb_turn_after_drop(&caps, true, max_turn), bbb_turn_after_drop(&caps, false, max_turn)) {
+            (Some(t), Some(u)) => t < u,
+            (Some(_), None) => true,
+            _ => false,
+        };
     let develop = |steps: &mut Vec<LineStep>| {
         for &f in inplay_fetch {
             steps.push(LineStep::CrackFetch(f));
+        }
+        if tapped_first {
+            for &l in &s.hand_tapped {
+                steps.push(LineStep::PlayLand(l));
+            }
         }
         for &f in hand_fetch {
             steps.push(LineStep::PlayLand(f)); // crack re-emitted once it's in play
@@ -1221,8 +1589,15 @@ pub fn deterministic_line(state: &SimState, who: PlayerId, max_turn: u32) -> Opt
         for &l in &s.hand_untapped {
             steps.push(LineStep::PlayLand(l));
         }
-        for &l in &s.hand_tapped {
+        // Non-black lands last among the untapped: the solver counted them only for
+        // generic pips (Cabal Ritual's `{1}`) or a tutor's blue pip.
+        for &l in &s.hand_other {
             steps.push(LineStep::PlayLand(l));
+        }
+        if !tapped_first {
+            for &l in &s.hand_tapped {
+                steps.push(LineStep::PlayLand(l));
+            }
         }
     };
 
@@ -1236,9 +1611,46 @@ pub fn deterministic_line(state: &SimState, who: PlayerId, max_turn: u32) -> Opt
     if dd.is_none() && !staged {
         if let Some(tid) = payoff_tutor_id(state, who) {
             develop(&mut steps);
+            // No renewable source of the pip's colour can be online this turn → the pip
+            // is the one-shot pool's (`deterministic_cast_turn`'s second tutor fork), so
+            // a Petal must hit the table before the tutor.
+            let pip = payoff_tutor_pip(state, who);
+            let renewable_now = pip.is_some_and(|c| renew_color_turn(state, who, c, 1, &[]).is_some());
+            if !renewable_now {
+                if let Some(&p) = s.petals_hand.first() {
+                    steps.push(LineStep::CastPetal(p));
+                }
+            }
             steps.push(LineStep::CastTutor(tid));
             return Some(DetLine { turn, steps });
         }
+    }
+
+    // Staged on top and due THIS turn: draw it now (see `immediate_draws`), then the
+    // re-derived line casts it. A cycler is free; a cantrip needs a Petal on the table.
+    if staged && dd.is_none() && turn == 1 {
+        let im = immediate_draws(state, who);
+        develop(&mut steps);
+        if let Some(id) = im.free {
+            if im.free_sacrifices {
+                // The land to be sacrificed is tapped for mana first (the pool holds it
+                // through the main phase); the pilot's sacrifice choice takes a tapped land.
+                for p in state.permanents_of(who) {
+                    let untapped_land = !p.bf().is_some_and(|bf| bf.tapped)
+                        && state.def_of(p.id).is_some_and(|d| d.is_land());
+                    if untapped_land {
+                        steps.push(LineStep::TapForMana(p.id));
+                    }
+                }
+            }
+            steps.push(LineStep::Cycle(id));
+        } else if let Some(id) = im.u_cantrip {
+            for &p in &s.petals_hand {
+                steps.push(LineStep::CastPetal(p));
+            }
+            steps.push(LineStep::CastCantrip(id));
+        }
+        return Some(DetLine { turn, steps });
     }
 
     // REDUCTION B — assemble BBB, then cast. Doomsday is in hand (or staged and about to be
@@ -1259,6 +1671,15 @@ pub fn deterministic_line(state: &SimState, who: PlayerId, max_turn: u32) -> Opt
     }
 
     Some(DetLine { turn, steps })
+}
+
+/// A deterministic line that still has to cast a tutor (no Doomsday in hand yet) — the
+/// pilot must not spend its free cycler before the tutor has staged the payoff.
+pub fn tutor_line_pending(state: &SimState, who: PlayerId, max_turn: u32) -> bool {
+    !state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY)
+        && payoff_known_depth(state, who).is_none()
+        && payoff_tutor_id(state, who).is_some()
+        && deterministic_cast_turn(state, who, max_turn).is_some()
 }
 
 /// The missing ingredients: which single producer kind, if added, flips an
@@ -1671,8 +2092,7 @@ fn has_blue_source(state: &SimState, who: PlayerId) -> bool {
     let inhand = state.hand_of(who).any(|c| {
         state.catalog.get(&c.catalog_key).is_some_and(|d| {
             (d.is_land()
-                && (produces_color(d, Color::Blue)
-                    || (is_fetch(d) && library_has_target_color(state, who, Color::Blue))))
+                && (produces_color(d, Color::Blue) || fetch_reaches_color(state, who, d, Color::Blue)))
                 || is_free_artifact_of_color(d, Color::Blue)
         })
     });
@@ -1698,8 +2118,13 @@ fn has_shuffle_source(state: &SimState, who: PlayerId) -> bool {
 /// Capped by realizable time (~one cantrip per remaining turn before the cutoff) and
 /// gated on castability (a blue source). APPROXIMATION — see `p_cast_stochastic`.
 fn cantrip_looks(state: &SimState, who: PlayerId, cutoff: u32) -> u32 {
+    // Free cyclers (Street Wraith) each see one card, cost no mana and no time.
+    let free: u32 = state
+        .hand_of(who)
+        .filter(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| d.has_cycling_draw()))
+        .count() as u32;
     if !has_blue_source(state, who) {
-        return 0;
+        return free;
     }
     let mut seen: Vec<u32> = state
         .hand_of(who)
@@ -1709,7 +2134,7 @@ fn cantrip_looks(state: &SimState, who: PlayerId, cutoff: u32) -> u32 {
         })
         .collect();
     if seen.is_empty() {
-        return 0;
+        return free;
     }
     seen.sort_unstable_by(|a, b| b.cmp(a)); // best (most sight) first
     // Time cap: ~one cantrip per remaining turn before the cutoff cast.
@@ -1721,7 +2146,7 @@ fn cantrip_looks(state: &SimState, who: PlayerId, cutoff: u32) -> u32 {
     for &s in &seen[1..] {
         looks += if shuffle { s } else { 1 };
     }
-    looks
+    looks + free
 }
 
 /// `P(cast Doomsday by turn cutoff)` — THE objective. `1.0` if a deterministic line
@@ -1940,17 +2365,7 @@ fn usable_protection_with(state: &SimState, who: PlayerId, extra_hand: &[&str]) 
     // since the pilot cracks fetches for black mana anyway and an Underground Sea (Island
     // Swamp) lands and is bounceable. Count Island *access* — an Island, or a fetch that can
     // get one (gated on the library actually holding an Island-typed land) — in play or hand.
-    let daze = count(PROT_DAZE);
-    let lib_has_island = state.library_of(who)
-        .any(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| d.is_island()));
-    let island_access = |d: &CardDef| d.is_island() || (lib_has_island && is_fetch(d));
-    let in_play = state.permanents_of(who)
-        .filter(|p| state.def_of(p.id).map_or(false, |d| island_access(d)))
-        .count() as u32;
-    let in_hand = state.hand_of(who)
-        .filter(|c| state.catalog.get(&c.catalog_key).map_or(false, |d| island_access(d)))
-        .count() as u32;
-    let usable_daze = daze.min(in_play + in_hand);
+    let usable_daze = count(PROT_DAZE).min(island_access_count(state, who));
 
     // Thoughtseize is a proactive strip, counted by the pilot's `strips_done`, not here.
     usable_fow + usable_daze
@@ -2268,7 +2683,7 @@ pub fn card_role(state: &SimState, who: PlayerId, id: ObjId) -> CardRole {
     }
     if def.is_land() {
         if is_fetch(def) {
-            return if library_has_black_target(state, who) {
+            return if fetch_reaches_color(state, who, def, Color::Black) {
                 CardRole::Fetch
             } else {
                 CardRole::Other
@@ -3457,10 +3872,14 @@ mod tests {
                 fast_e[turn]
             );
         }
-        // Turn 1: PT can't help (its line is ≥ turn 2) → PT-aware ≈ PT-blind.
+        // Turn 1: a tutor helps only when the staged Doomsday is drawn the same turn
+        // (Street Wraith, or a `{U}` cantrip off a spare Petal — `immediate_draws`), a
+        // five-card line this list sees in well under 2% of sevens; the natural-draw
+        // tutor line is ≥ turn 2.
+        let t1_gain = fast_e[1] - analytical_cast_by(counts, 1);
         assert!(
-            (fast_e[1] - analytical_cast_by(counts, 1)).abs() < 6e-3,
-            "Personal Tutor must not change the turn-1 rate"
+            (-6e-3..0.02).contains(&t1_gain),
+            "turn-1 tutor lines should add a little, not a lot: {t1_gain:+.4}"
         );
         // By turn 2, four tutors must add measurable deterministic castability.
         assert!(
@@ -3840,6 +4259,9 @@ mod tests {
                     LineStep::CastPetal(i) => format!("Petal({})", nm(*i)),
                     LineStep::CastRitual(i) => format!("Ritual({})", nm(*i)),
                     LineStep::CastTutor(i) => format!("Tutor({})", nm(*i)),
+                    LineStep::TapForMana(i) => format!("Tap({})", nm(*i)),
+                    LineStep::Cycle(i) => format!("Cycle({})", nm(*i)),
+                    LineStep::CastCantrip(i) => format!("Cantrip({})", nm(*i)),
                     LineStep::CastDoomsday(i) => format!("DD({})", nm(*i)),
                 }).collect()
             })
