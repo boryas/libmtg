@@ -229,6 +229,13 @@ struct Args {
     /// exists at each size 7→`--floor`, with the implied reach and stop probabilities. No play.
     #[arg(long)]
     ladder: Option<String>,
+    /// Serum Powder ladder for one keep rule: the mulligan process with powders decided
+    /// by lookahead (see `ladder::powder_ladder`), `--deals` per start size.
+    #[arg(long)]
+    powder_ladder: Option<String>,
+    /// Sampled sevens per continuation estimate for `--powder-ladder`.
+    #[arg(long, default_value_t = 60)]
+    lookahead: u32,
     /// Opening sevens to deal for `--ladder`.
     #[arg(long, default_value_t = 100_000)]
     deals: u32,
@@ -300,6 +307,22 @@ fn main() -> ExitCode {
         },
         None => sample_doomsday_deck(),
     };
+
+    if let Some(spec) = &args.powder_ladder {
+        let Some(rule) = KeepRule::parse(spec) else {
+            eprintln!("error: bad ladder rule {spec:?}");
+            return ExitCode::FAILURE;
+        };
+        let l = libmtg_doomsday::goldfish::ladder::powder_ladder(&deck, args.deals, rule, args.floor, args.seed, args.lookahead);
+        println!("Serum Powder ladder ({spec}): {} deals per start size, floor {}, lookahead {} sevens\n", l.deals, l.floor, l.lookahead);
+        println!("   start   P(reach a qualifying hand)");
+        for s in (l.floor as usize..=7).rev() {
+            println!("   {s:>5}   {:6.2}%", 100.0 * l.p_reach_from[s]);
+        }
+        println!("  from seven — stop at: {}", (l.floor as usize..=7).rev().zip(l.stop_at.iter()).map(|(s, p)| format!("{s}:{:.1}%", 100.0 * p)).collect::<Vec<_>>().join("  "));
+        println!("  powders per deal {:.3}; declined {} ; blocked by the last Oracle {}", l.powders_per_deal, l.powder_declined, l.powder_blocked_oracle);
+        return ExitCode::SUCCESS;
+    }
 
     if let Some(specs) = &args.ladder {
         let total: i32 = deck.iter().filter(|(_, _, b)| b == "main").map(|(_, q, _)| *q).sum();

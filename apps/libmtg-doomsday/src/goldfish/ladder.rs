@@ -703,3 +703,240 @@ mod tests {
         assert_eq!(recipe::deterministic_cast_turn(&st, PlayerId::Us, 2), Some(2));
     }
 }
+
+// ── Serum Powder ─────────────────────────────────────────────────────────────
+
+const SERUM_POWDER: &str = "Serum Powder";
+const THASSAS_ORACLE: &str = "Thassa's Oracle";
+
+/// The mulligan process with Serum Powder. After k mulligans the seven is drawn and k
+/// cards go to the bottom first; a held Powder may then exile the remaining 7 − k and
+/// draw that many from the unseen library (the exiled cards stay out; the bottomed ones
+/// return on a later mulligan). The bottomed cards are the ones most worth keeping in
+/// the deck (an Oracle, Doomsday, a ritual, …), and powdering the last Oracle is never
+/// done. At a seven that does not qualify, powdering and mulliganing are compared by
+/// their continuation values, each estimated on `lookahead` sampled hands of its
+/// library with no further powders assumed.
+pub struct PowderLadder {
+    pub rule: KeepRule,
+    pub deals: u32,
+    pub floor: u32,
+    pub lookahead: u32,
+    /// P(reach a qualifying hand) starting fresh at 7 − k cards, index = size.
+    pub p_reach_from: [f64; 8],
+    /// Starting at seven: P(stop at s) for s = 7, 6, …, floor.
+    pub stop_at: Vec<f64>,
+    pub powders_per_deal: f64,
+    /// Powder held in a non-qualifying seven but not used: the mulligan read better,
+    /// or it would have exiled the last Oracle.
+    pub powder_declined: u32,
+    pub powder_blocked_oracle: u32,
+}
+
+/// How much a card is worth keeping in the library when choosing what to bottom
+/// before a powder (higher first).
+fn keep_in_deck_priority(name: &str) -> u8 {
+    match name {
+        THASSAS_ORACLE => 9,
+        "Doomsday" => 8,
+        "Dark Ritual" | "Cabal Ritual" => 7,
+        "Lotus Petal" => 6,
+        "Personal Tutor" => 5,
+        "Underground Sea" => 4,
+        "Polluted Delta" | "Flooded Strand" | "Marsh Flats" | "Misty Rainforest" | "Scalding Tarn" | "Verdant Catacombs" | "Bloodstained Mire" => 3,
+        "Lion's Eye Diamond" | "Swamp" => 2,
+        _ => 0,
+    }
+}
+
+/// P(reach a qualifying hand) with `first_direct` cards in hand right now (a powdered
+/// hand: no subset choice) over `library`, then mulligans from `first_direct − 1` down
+/// to `floor`; rates estimated on `samples` hands.
+fn ladder_estimate(catalog: &HashMap<String, CardDef>, library: &mut Vec<String>, first_direct: Option<usize>, start: usize, floor: usize, rule: KeepRule, samples: u32, rng: &mut SmallRng) -> f64 {
+    let mut alive = 1.0;
+    if let Some(n) = first_direct {
+        let mut hits = 0u32;
+        for _ in 0..samples {
+            library.shuffle(rng);
+            let (hand, rest) = library.split_at(n);
+            let scratch = Scratch::from_names(catalog, hand, rest);
+            if qualifies(&scratch.state, PlayerId::Us, rule) {
+                hits += 1;
+            }
+        }
+        alive *= 1.0 - hits as f64 / samples as f64;
+    }
+    let sizes: Vec<usize> = (floor..=start).rev().collect();
+    let mut hits = vec![0u32; sizes.len()];
+    for _ in 0..samples {
+        library.shuffle(rng);
+        let (hand, rest) = library.split_at(7);
+        let mut scratch = Scratch::from_names(catalog, hand, rest);
+        for (i, &size) in sizes.iter().enumerate() {
+            if best_subset(&mut scratch, rule, size).is_some() {
+                hits[i] += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    for h in hits {
+        alive *= 1.0 - h as f64 / samples as f64;
+    }
+    1.0 - alive
+}
+
+pub fn powder_ladder(deck: &[(String, i32, String)], deals: u32, rule: KeepRule, floor: u32, seed: u64, lookahead: u32) -> PowderLadder {
+    let catalog = libmtg_engine::build_catalog();
+    let mut pool: Vec<String> = Vec::new();
+    for (name, qty, board) in deck {
+        if board == "main" {
+            for _ in 0..*qty {
+                pool.push(name.clone());
+            }
+        }
+    }
+    let floor_u = floor as usize;
+    let starts: Vec<usize> = (floor_u..=7).rev().collect();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let per_thread = (deals as usize).div_ceil(threads);
+    // Per start size: (successes, stop-at counts by size, powders, declined, blocked).
+    let results: Vec<(usize, u32, Vec<u32>, u32, u32, u32)> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let pool = pool.clone();
+                let catalog = &catalog;
+                let starts = &starts;
+                sc.spawn(move || {
+                    let mut rng = SmallRng::seed_from_u64(seed ^ (t as u64 * 0x9E37_79B9_7F4A_7C15));
+                    let mut out = Vec::new();
+                    // `POWDER_SHOW=n`: trace the first n sequences from seven (thread 0);
+                    // `POWDER_OFF=1`: never powder (the same process without the card).
+                    let mut show: u32 = if t == 0 { std::env::var("POWDER_SHOW").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 };
+                    let powder_off = std::env::var_os("POWDER_OFF").is_some();
+                    let short = |h: &[String]| h.iter().map(|c| short(c)).collect::<Vec<_>>().join(" ");
+                    for &start in starts.iter() {
+                        let mut successes = 0u32;
+                        let mut stop = vec![0u32; 8];
+                        let (mut powders, mut declined, mut blocked) = (0u32, 0u32, 0u32);
+                        for _ in 0..per_thread {
+                            let tracing = show > 0 && start == 7;
+                            if tracing {
+                                show -= 1;
+                                eprintln!("── sequence ──");
+                            }
+                            let mut library = pool.clone();
+                            let mut size = start;
+                            // A powdered hand is in hand as drawn (out of `library` until it is
+                            // mulliganed back); a mulligan deals a fresh seven from `library`.
+                            let mut direct: Option<Vec<String>> = None;
+                            loop {
+                                let from_powder = direct.is_some();
+                                let (hand, rest): (Vec<String>, Vec<String>) = match direct.take() {
+                                    Some(h) => (h, library.clone()),
+                                    None => {
+                                        library.shuffle(&mut rng);
+                                        (library[..7].to_vec(), library[7..].to_vec())
+                                    }
+                                };
+                                let mut scratch = Scratch::from_names(catalog, &hand, &rest);
+                                let keep = if hand.len() == 7 { best_subset(&mut scratch, rule, size) } else { qualifies(&scratch.state, PlayerId::Us, rule).then(|| (0..hand.len()).collect()) };
+                                if tracing {
+                                    let kept: Vec<String> = keep.as_ref().map_or(Vec::new(), |k| k.iter().map(|&i| hand[i].clone()).collect());
+                                    eprintln!("  {}{} [{}]{}", if from_powder { "powdered " } else { "" }, size, short(&hand),
+                                        if keep.is_some() { format!(" → KEEP {} [{}]", size, short(&kept)) } else if size == floor_u { " → forced keep, no line".to_string() } else { String::new() });
+                                }
+                                if keep.is_some() {
+                                    successes += 1;
+                                    stop[size] += 1;
+                                    break;
+                                }
+                                if size == floor_u {
+                                    break;
+                                }
+                                if !powder_off && hand.iter().any(|c| c == SERUM_POWDER) {
+                                    // Bottom the 7 − size cards most worth keeping (never the Powder).
+                                    let mut keep_order: Vec<&String> = hand.iter().filter(|c| c.as_str() != SERUM_POWDER).collect();
+                                    keep_order.sort_by_key(|c| std::cmp::Reverse(keep_in_deck_priority(c)));
+                                    let to_bottom = hand.len() - size;
+                                    let bottomed: Vec<String> = keep_order.iter().take(to_bottom).map(|c| (*c).clone()).collect();
+                                    let mut powdered: Vec<String> = hand.clone();
+                                    for b in &bottomed {
+                                        let i = powdered.iter().position(|c| c == b).unwrap();
+                                        powdered.remove(i);
+                                    }
+                                    let oracles_left = rest.iter().filter(|c| c.as_str() == THASSAS_ORACLE).count() + bottomed.iter().filter(|c| c.as_str() == THASSAS_ORACLE).count();
+                                    if oracles_left >= 1 {
+                                        // Powder: `size` cards from the unseen library now; later mulligans from
+                                        // the library minus the powdered cards (bottomed ones return).
+                                        let mut after = rest.clone();
+                                        let p_powder = ladder_estimate(catalog, &mut after, Some(size), size - 1, floor_u, rule, lookahead, &mut rng);
+                                        let mut whole = library.clone();
+                                        let p_mull = ladder_estimate(catalog, &mut whole, None, size - 1, floor_u, rule, lookahead, &mut rng);
+                                        if tracing {
+                                            eprintln!("    powder? bottom [{}] exile [{}]: P(powder) {:.1}% vs P(mull) {:.1}% → {}", short(&bottomed), short(&powdered), 100.0 * p_powder, 100.0 * p_mull, if p_powder > p_mull { "POWDER" } else { "mulligan" });
+                                        }
+                                        if p_powder > p_mull {
+                                            powders += 1;
+                                            let mut unseen = rest.clone();
+                                            unseen.shuffle(&mut rng);
+                                            let new_hand: Vec<String> = unseen[..size].to_vec();
+                                            // The powdered cards are gone; the bottomed ones are back in the
+                                            // library; the new hand is in hand.
+                                            library = unseen[size..].to_vec();
+                                            library.extend(bottomed.iter().cloned());
+                                            direct = Some(new_hand);
+                                            continue;
+                                        }
+                                        declined += 1;
+                                    } else {
+                                        if tracing {
+                                            eprintln!("    powder? no — it would exile the last Oracle");
+                                        }
+                                        blocked += 1;
+                                    }
+                                }
+                                if tracing {
+                                    eprintln!("    mulligan → {}", size - 1);
+                                }
+                                if from_powder {
+                                    library.extend(hand.iter().cloned());
+                                }
+                                size -= 1;
+                            }
+                        }
+                        out.push((start, successes, stop, powders, declined, blocked));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("powder thread")).collect()
+    });
+    let total = (per_thread * threads) as f64;
+    let mut p_reach_from = [0.0f64; 8];
+    let mut stop_from_seven = vec![0u32; 8];
+    let (mut powders, mut declined, mut blocked) = (0u32, 0u32, 0u32);
+    for (start, successes, stop, p, d, b) in results {
+        p_reach_from[start] += successes as f64 / total;
+        if start == 7 {
+            for s in 0..8 {
+                stop_from_seven[s] += stop[s];
+            }
+            powders += p;
+            declined += d;
+            blocked += b;
+        }
+    }
+    PowderLadder {
+        rule,
+        deals: (per_thread * threads) as u32,
+        floor,
+        lookahead,
+        p_reach_from,
+        stop_at: starts.iter().map(|&s| stop_from_seven[s] as f64 / total).collect(),
+        powders_per_deal: powders as f64 / total,
+        powder_declined: declined,
+        powder_blocked_oracle: blocked,
+    }
+}
