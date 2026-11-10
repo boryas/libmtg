@@ -58,7 +58,7 @@ fn produces_black(def: &CardDef) -> bool {
 /// TAPS (does not sacrifice) the source. The untapped-state the cost consumes is
 /// restored by every untap step, so the source is available again EACH turn
 /// (lands, moxen). This is the cost-level half of the sac/tap distinction.
-fn renewable_produces_color(def: &CardDef, color: Color) -> bool {
+pub(super) fn renewable_produces_color(def: &CardDef, color: Color) -> bool {
     def.mana_abilities().iter().any(|ma| {
         matches!(ma.source_zone, SourceZone::Battlefield)
             && ma.timing == ActivationTiming::Default
@@ -71,7 +71,7 @@ fn renewable_produces_color(def: &CardDef, color: Color) -> bool {
 /// Produces `color` via a ONE-SHOT battlefield mana ability — one whose cost
 /// SACRIFICES the source (Lotus Petal). The cost consumes the object itself, which
 /// no untap restores, so the source is spent exactly once across the whole plan.
-fn oneshot_produces_color(def: &CardDef, color: Color) -> bool {
+pub(super) fn oneshot_produces_color(def: &CardDef, color: Color) -> bool {
     def.mana_abilities().iter().any(|ma| {
         matches!(ma.source_zone, SourceZone::Battlefield)
             && ma.timing == ActivationTiming::Default
@@ -94,7 +94,7 @@ pub(super) fn is_black_ritual(def: &CardDef) -> bool {
 /// histogram width. Assumes one black seed pip (every modelled ritual is `{…}{B}`);
 /// any non-black colored pips are approximated as generic (rare for rituals). So
 /// Dark Ritual `{B}` → 0, Cabal Ritual `{1}{B}` → 1.
-fn ritual_generic_cost(def: &CardDef) -> usize {
+pub(super) fn ritual_generic_cost(def: &CardDef) -> usize {
     let (mut generic, mut other_colored, mut num) = (0usize, 0usize, 0usize);
     for ch in def.mana_cost().trim().chars() {
         if let Some(d) = ch.to_digit(10) {
@@ -137,7 +137,7 @@ pub(super) fn is_fetch(def: &CardDef) -> bool {
 
 /// Grounds a fetch against the library: some land its search filter matches satisfies
 /// `want` (Marsh Flats finds no blue source; Polluted Delta finds no Plains).
-fn fetch_finds(state: &SimState, who: PlayerId, def: &CardDef, want: impl Fn(&CardDef) -> bool) -> bool {
+pub(super) fn fetch_finds(state: &SimState, who: PlayerId, def: &CardDef, want: impl Fn(&CardDef) -> bool) -> bool {
     let Some(filter) = def.fetch_filter() else { return false };
     state.library_of(who).any(|c| {
         obj_matches(filter, c.id, state)
@@ -209,7 +209,7 @@ struct Caps {
 /// if it's there. Reads only `known_top_len` cards — legitimately known to the
 /// controller (set by our own tutor / scry / ordering, reset on shuffle), and 0 in a
 /// fresh opening hand, so this is not hidden information.
-fn payoff_known_depth(state: &SimState, who: PlayerId) -> Option<u32> {
+pub(super) fn payoff_known_depth(state: &SimState, who: PlayerId) -> Option<u32> {
     let known = state.player(who).known_top_len;
     state
         .library_of(who)
@@ -499,23 +499,6 @@ fn tap_one_renewable(c: &Caps) -> Caps {
     d
 }
 
-/// The deterministic BBB turn the hand is left with after playing one land this turn
-/// (`tapped` = one that enters tapped) — how the emitter orders a line's land drops.
-fn bbb_turn_after_drop(c: &Caps, tapped: bool, max_turn: u32) -> Option<u32> {
-    let mut d = *c;
-    d.land_drop = false;
-    if tapped {
-        if d.tapped_lands == 0 { return None; }
-        d.tapped_lands -= 1;
-        d.renew_tapped_inplay += 1;
-    } else {
-        if d.untapped_lands == 0 { return None; }
-        d.untapped_lands -= 1;
-        d.renew_inplay += 1;
-    }
-    bbb_turn(&d, max_turn, d.pool)
-}
-
 /// Can BBB (3 black) be produced on turn `turn` with `pool` one-shot tokens still
 /// available? Renewable capacity is per-turn (it returns each untap); the pool and
 /// rituals are consumables. `pool` is passed explicitly so a caller that already
@@ -549,7 +532,7 @@ fn bbb_turn(c: &Caps, max_turn: u32, pool: u32) -> Option<u32> {
 /// the deterministic payoff line models only a one-pip, MV-1 tutor (Personal/
 /// Mystical/Vampiric Tutor) — "1 source of its colour" is the whole cost; richer
 /// tutor costs aren't modelled (production: full cost payment).
-fn single_colored_pip(cost: &str) -> Option<Color> {
+pub(super) fn single_colored_pip(cost: &str) -> Option<Color> {
     let mut colors = Vec::new();
     let mut has_other = false;
     for ch in cost.trim().chars() {
@@ -760,7 +743,15 @@ pub fn missing_element(state: &SimState, who: PlayerId) -> MissingElement {
 ///       turn 2. No petal special-case — it's the sac cost consuming the object.
 ///   This is honest: the drawn card is one the player placed, not a deck peek.
 pub fn deterministic_cast_turn(state: &SimState, who: PlayerId, max_turn: u32) -> Option<u32> {
-    deterministic_cast_turn_ex(state, who, &[], max_turn)
+    let turn = super::plan::plan(state, who, max_turn).map(|p| p.turn);
+    if std::env::var_os("PLAN_CHECK").is_some() {
+        let old = deterministic_cast_turn_ex(state, who, &[], max_turn);
+        if old != turn {
+            let hand: Vec<&str> = state.hand_of(who).map(|c| c.catalog_key.as_str()).collect();
+            eprintln!("PLAN-DIFF old={old:?} plan={turn:?} max={max_turn} hand=[{}]", hand.join(" | "));
+        }
+    }
+    turn
 }
 
 /// Resources a line of digging has already committed this turn, for a state whose
@@ -775,6 +766,18 @@ pub struct Spent {
 
 /// [`deterministic_cast_turn`] after `spent`.
 pub fn deterministic_cast_turn_spent(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) -> Option<u32> {
+    let turn = super::plan::plan_spent(state, who, spent, max_turn).map(|p| p.turn);
+    if std::env::var_os("PLAN_CHECK").is_some() {
+        let old = deterministic_cast_turn_spent_old(state, who, spent, max_turn);
+        if old != turn {
+            let hand: Vec<&str> = state.hand_of(who).map(|c| c.catalog_key.as_str()).collect();
+            eprintln!("PLAN-DIFF(spent {spent:?}) old={old:?} plan={turn:?} hand=[{}]", hand.join(" | "));
+        }
+    }
+    turn
+}
+
+fn deterministic_cast_turn_spent_old(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) -> Option<u32> {
     let mut c = project(state, who);
     c.floating_black += spent.floating_black;
     c.floating_other += spent.floating_other;
@@ -1392,294 +1395,6 @@ fn deterministic_send_turn_full(
     .into_iter()
     .flatten()
     .min()
-}
-
-// ── Concrete deterministic-line emission ─────────────────────────────────────
-//
-// `deterministic_cast_turn` says *when* a guaranteed line lands; this emits *what*
-// it is, as an ordered, object-bound step list, so the strategy can FOLLOW the
-// solved line instead of re-deriving assembly with a local priority list (the seam
-// the missing Personal-Tutor step fell through). The line is recomputed from the
-// current state every window; the strategy executes the first currently-legal step,
-// so the engine's state advance + re-emission sequences the multi-turn line (one
-// land drop per turn, play-then-crack a fetch, cast the tutor then draw Doomsday).
-
-/// One concrete action of the deterministic line, bound to the object it acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineStep {
-    /// Make the once-per-turn land drop with this land (untapped black / fetch / tapland).
-    PlayLand(ObjId),
-    /// Activate a fetch already in play (engine picks the black target).
-    CrackFetch(ObjId),
-    /// Cast Lotus Petal (mana cost 0) — afterwards a one-shot black source.
-    CastPetal(ObjId),
-    /// Cast Dark Ritual (1 black seed → 3 black).
-    CastRitual(ObjId),
-    /// Cast the payoff tutor (Personal Tutor) → Doomsday on top of the library.
-    CastTutor(ObjId),
-    /// Tap a land in play for mana ahead of a cycler that sacrifices it.
-    TapForMana(ObjId),
-    /// Draw the staged Doomsday now: cycle a free cycler, or cast a `{U}` cantrip.
-    Cycle(ObjId),
-    CastCantrip(ObjId),
-    /// Cast Doomsday.
-    CastDoomsday(ObjId),
-}
-
-/// The ordered, object-bound deterministic line that lands Doomsday on `turn`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DetLine {
-    pub turn: u32,
-    pub steps: Vec<LineStep>,
-}
-
-/// Concrete black-mana sources, partitioned exactly like `project` (same IR
-/// predicates) but retaining object ids so the line can name them.
-#[derive(Default)]
-struct SourceIds {
-    renew_inplay: Vec<ObjId>,  // renewable black in play (taps; online now)
-    inplay_fetch: Vec<ObjId>,  // fetch in play → crack to a renewable black land
-    hand_untapped: Vec<ObjId>, // black untapped land in hand (land drop, online when played)
-    hand_fetch: Vec<ObjId>,    // fetch in hand (land drop → crack → untapped black)
-    hand_tapped: Vec<ObjId>,   // black tapland in hand (land drop, online next turn)
-    hand_other: Vec<ObjId>,    // non-black mana land in hand (Island, Cavern): generic pips / a blue pip
-    petals_inplay: Vec<ObjId>, // one-shot pool already in play (spent at Doomsday's cost)
-    petals_hand: Vec<ObjId>,   // Lotus Petal in hand (cast 0 → pool)
-    rituals: Vec<ObjId>,       // Dark Ritual in hand
-}
-
-fn source_ids(state: &SimState, who: PlayerId) -> SourceIds {
-    let mut s = SourceIds::default();
-    let fetch_black = |def: &CardDef| fetch_reaches_color(state, who, def, Color::Black);
-    for perm in state.permanents_of(who) {
-        if perm.bf().is_some_and(|bf| bf.tapped) {
-            continue;
-        }
-        let Some(def) = state.def_of(perm.id) else { continue };
-        if oneshot_produces_color(def, Color::Black) {
-            s.petals_inplay.push(perm.id);
-        } else if renewable_produces_color(def, Color::Black) {
-            s.renew_inplay.push(perm.id);
-        } else if fetch_black(def) {
-            s.inplay_fetch.push(perm.id);
-        }
-    }
-    for card in state.hand_of(who) {
-        let Some(def) = state.catalog.get(&card.catalog_key) else { continue };
-        if !def.is_land() && def.mana_cost().trim() == "0" {
-            // Free one-shot black artifact (Lotus Petal). Free renewable artifacts
-            // (black moxen) aren't modelled as a step here — if one is ever needed
-            // the line falls short and the strategy falls back; these lists don't run them.
-            if oneshot_produces_color(def, Color::Black) {
-                s.petals_hand.push(card.id);
-            }
-        } else if def.is_land() {
-            if fetch_black(def) {
-                s.hand_fetch.push(card.id);
-            } else if produces_black(def) {
-                if def.enters_tapped() {
-                    s.hand_tapped.push(card.id);
-                } else {
-                    s.hand_untapped.push(card.id);
-                }
-            } else if produces_nonblack_mana(def) {
-                s.hand_other.push(card.id);
-            }
-        } else if is_black_ritual(def) {
-            s.rituals.push(card.id);
-        }
-    }
-    // Cheapest seed first: the reachability solve fires the `{B}` ritual before a
-    // `{1}{B}` one, and the emitter casts `rituals[0]`.
-    s.rituals.sort_by_key(|&id| state.def_of(id).map_or(9, ritual_generic_cost));
-    s
-}
-
-/// The payoff tutor (Personal Tutor) in hand that can reach a Doomsday in the
-/// library — the object to actually cast for the tutor line.
-fn payoff_tutor_id(state: &SimState, who: PlayerId) -> Option<ObjId> {
-    let dd_in_lib: Vec<_> = state
-        .library_of(who)
-        .filter(|c| c.catalog_key == DOOMSDAY)
-        .map(|c| c.id)
-        .collect();
-    if dd_in_lib.is_empty() {
-        return None;
-    }
-    state.hand_of(who).find_map(|card| {
-        let def = state.catalog.get(&card.catalog_key)?;
-        let filter = def.library_top_tutor()?;
-        let reaches = dd_in_lib.iter().any(|&id| obj_matches(filter, id, state));
-        (reaches && single_colored_pip(def.mana_cost()).is_some()).then_some(card.id)
-    })
-}
-
-/// Emit the guaranteed line that lands Doomsday by `max_turn` as ordered,
-/// object-bound steps — or `None` when no such line exists (the same condition as
-/// [`deterministic_cast_turn`]). The strategy follows this verbatim instead of
-/// re-deriving assembly; minimal in consumables (a petal/ritual is emitted only
-/// when renewable black can't reach BBB by the cast turn), so a dig never spends a
-/// resource the line needs.
-pub fn deterministic_line(state: &SimState, who: PlayerId, max_turn: u32) -> Option<DetLine> {
-    let turn = deterministic_cast_turn(state, who, max_turn)?;
-    let s = source_ids(state, who);
-    let dd = state
-        .hand_of(who)
-        .find(|o| o.catalog_key == DOOMSDAY)
-        .map(|o| o.id);
-    let land_drop = state.player(who).lands_played_this_turn < 1;
-
-    // Doomsday staged on the known top (we tutored it there): don't tutor again, and
-    // don't crack/play a fetch — a shuffle would scatter the staged top. Develop only
-    // non-shuffle mana and draw it. Mirrors det-cast-turn's non-fetch reckoning.
-    let staged = dd.is_none() && payoff_known_depth(state, who).is_some();
-    let inplay_fetch: &[ObjId] = if staged { &[] } else { s.inplay_fetch.as_slice() };
-    let hand_fetch: &[ObjId] = if staged { &[] } else { s.hand_fetch.as_slice() };
-
-    // Renewable black online by the cast turn: in-play renewables + in-play fetches
-    // (each cracks into a renewable land) + hand lands brought online by then
-    // (untapped/fetch the turn they're played, taplands need an earlier slot).
-    let inplay_renew = (s.renew_inplay.len() + inplay_fetch.len()) as u32;
-    let hand_untapped = (s.hand_untapped.len() + hand_fetch.len()) as u32;
-    let renew_online = inplay_renew
-        + online_lands(hand_untapped, s.hand_tapped.len() as u32, land_drop, turn);
-
-    // Consumables only cover what renewable black can't reach by the cast turn.
-    let need_after_lands = 3u32.saturating_sub(renew_online);
-    let petals_avail = (s.petals_inplay.len() + s.petals_hand.len()) as u32;
-    let petals_used = petals_avail.min(need_after_lands);
-    let need_after_petals = need_after_lands - petals_used;
-    // A ritual converts a 1-black seed into 3, so a single one covers any residual
-    // (≤3 black goal) as long as some other source seeds its `B`.
-    let ritual_used = need_after_petals > 0 && !s.rituals.is_empty();
-
-    // The line is built by REDUCTION, not a hand-tuned ordering. Land development comes
-    // first, in DEPENDENCY order: crack in-play fetches, then make the once-per-turn land
-    // drop with FETCHES AHEAD of plain black lands — so the drop produces whatever colour
-    // the next cast needs (a fetched Underground Sea pays Personal Tutor's {U}; a Swamp
-    // can't). Fetches are skipped while a card is staged on top (a shuffle would scatter
-    // it — see `staged` above). The strategy re-derives the line every window, so this
-    // sequences the multi-turn line one drop at a time.
-    // A tapland must take an early slot of the schedule (`online_lands`), so when the
-    // hand holds both kinds the drop that leaves the earlier BBB turn goes first
-    // (ties → untapped: it also pays a pip or a dig now). The tutor line keeps
-    // untapped-first: its pip is due this turn.
-    let caps = project(state, who);
-    let tapped_first = dd.is_some()
-        && land_drop
-        && !s.hand_tapped.is_empty()
-        && (s.hand_untapped.len() + hand_fetch.len()) > 0
-        && match (bbb_turn_after_drop(&caps, true, max_turn), bbb_turn_after_drop(&caps, false, max_turn)) {
-            (Some(t), Some(u)) => t < u,
-            (Some(_), None) => true,
-            _ => false,
-        };
-    let develop = |steps: &mut Vec<LineStep>| {
-        for &f in inplay_fetch {
-            steps.push(LineStep::CrackFetch(f));
-        }
-        if tapped_first {
-            for &l in &s.hand_tapped {
-                steps.push(LineStep::PlayLand(l));
-            }
-        }
-        for &f in hand_fetch {
-            steps.push(LineStep::PlayLand(f)); // crack re-emitted once it's in play
-        }
-        for &l in &s.hand_untapped {
-            steps.push(LineStep::PlayLand(l));
-        }
-        // Non-black lands last among the untapped: the solver counted them only for
-        // generic pips (Cabal Ritual's `{1}`) or a tutor's blue pip.
-        for &l in &s.hand_other {
-            steps.push(LineStep::PlayLand(l));
-        }
-        if !tapped_first {
-            for &l in &s.hand_tapped {
-                steps.push(LineStep::PlayLand(l));
-            }
-        }
-    };
-
-    let mut steps = Vec::new();
-
-    // REDUCTION A — acquire the payoff. Doomsday isn't in hand, but a library-top tutor
-    // can stage it: develop the tutor's pip source, cast the tutor, and stop. Doomsday is
-    // drawn next turn and the rest of the line is re-derived then. Casting the tutor only
-    // AFTER developing reduces the goal to "tutor's pip is payable" — which the fetch-first
-    // land development guarantees (no more Swamp-over-Sea).
-    if dd.is_none() && !staged {
-        if let Some(tid) = payoff_tutor_id(state, who) {
-            develop(&mut steps);
-            // No renewable source of the pip's colour can be online this turn → the pip
-            // is the one-shot pool's (`deterministic_cast_turn`'s second tutor fork), so
-            // a Petal must hit the table before the tutor.
-            let pip = payoff_tutor_pip(state, who);
-            let renewable_now = pip.is_some_and(|c| renew_color_turn(state, who, c, 1, &[]).is_some());
-            if !renewable_now {
-                if let Some(&p) = s.petals_hand.first() {
-                    steps.push(LineStep::CastPetal(p));
-                }
-            }
-            steps.push(LineStep::CastTutor(tid));
-            return Some(DetLine { turn, steps });
-        }
-    }
-
-    // Staged on top and due THIS turn: draw it now (see `immediate_draws`), then the
-    // re-derived line casts it. A cycler is free; a cantrip needs a Petal on the table.
-    if staged && dd.is_none() && turn == 1 {
-        let im = immediate_draws(state, who);
-        develop(&mut steps);
-        if let Some(id) = im.free {
-            if im.free_sacrifices {
-                // The land to be sacrificed is tapped for mana first (the pool holds it
-                // through the main phase); the pilot's sacrifice choice takes a tapped land.
-                for p in state.permanents_of(who) {
-                    let untapped_land = !p.bf().is_some_and(|bf| bf.tapped)
-                        && state.def_of(p.id).is_some_and(|d| d.is_land());
-                    if untapped_land {
-                        steps.push(LineStep::TapForMana(p.id));
-                    }
-                }
-            }
-            steps.push(LineStep::Cycle(id));
-        } else if let Some(id) = im.u_cantrip {
-            for &p in &s.petals_hand {
-                steps.push(LineStep::CastPetal(p));
-            }
-            steps.push(LineStep::CastCantrip(id));
-        }
-        return Some(DetLine { turn, steps });
-    }
-
-    // REDUCTION B — assemble BBB, then cast. Doomsday is in hand (or staged and about to be
-    // drawn). Develop lands; then petals + a single ritual cover ONLY the black the lands
-    // can't reach by the cast turn (the minimal consumable witness, so a dig never spends a
-    // resource the line needs). A petal is unspent mana in play (sacrificed only when the
-    // cost is paid), so deploy it freely; a ritual empties if unused, so fire one only with
-    // Doomsday in hand to spend it on.
-    develop(&mut steps);
-    for &p in &s.petals_hand {
-        steps.push(LineStep::CastPetal(p));
-    }
-    if dd.is_some() && ritual_used {
-        steps.push(LineStep::CastRitual(s.rituals[0]));
-    }
-    if let Some(d) = dd {
-        steps.push(LineStep::CastDoomsday(d));
-    }
-
-    Some(DetLine { turn, steps })
-}
-
-/// A deterministic line that still has to cast a tutor (no Doomsday in hand yet) — the
-/// pilot must not spend its free cycler before the tutor has staged the payoff.
-pub fn tutor_line_pending(state: &SimState, who: PlayerId, max_turn: u32) -> bool {
-    !state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY)
-        && payoff_known_depth(state, who).is_none()
-        && payoff_tutor_id(state, who).is_some()
-        && deterministic_cast_turn(state, who, max_turn).is_some()
 }
 
 /// The missing ingredients: which single producer kind, if added, flips an
@@ -3827,7 +3542,7 @@ mod tests {
             ("Underground Sea", 4), ("Polluted Delta", 4), ("Flooded Strand", 3),
             ("Bloodstained Mire", 1), ("Swamp", 1), ("Island", 1),
             ("Undercity Sewers", 1), ("Cavern of Souls", 1),
-            ("Lotus Petal", 4), ("Lion's Eye Diamond", 1), ("Dark Ritual", 4),
+            ("Lotus Petal", 4), ("Duress", 1), ("Dark Ritual", 4),
             ("Doomsday", 4), ("Personal Tutor", 4),
             ("Brainstorm", 4), ("Ponder", 4), ("Consider", 1),
             ("Edge of Autumn", 2), ("Street Wraith", 2),
@@ -4238,31 +3953,37 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    // ── reduction ladder: the EMITTED LINE (the witness), not just the cast turn ──
+    // ── reduction ladder: the PLAN (the witness), not just the cast turn ──
     //
-    // Each test pins one reduction the deterministic solver makes: casting Doomsday
-    // reduces to assembling BBB, which reduces (ritual / fetch-crack / land-drop /
-    // petal) to a simpler mana position, and acquiring the payoff (a library-top
-    // tutor) reduces across a turn. We assert the ordered `deterministic_line` steps,
-    // so a future change that produces the wrong line — e.g. playing a Swamp over a
-    // Sea/fetch and stranding a tutor (the T2→T3 bug) — fails here, not in production.
+    // Each test pins one regression the planner makes: casting Doomsday regresses to
+    // three black mana, which regresses (ritual / fetch-crack / land-drop / petal) to a
+    // simpler position, and acquiring the payoff (a library-top tutor) regresses across a
+    // turn. The ordered steps are asserted, so a plan that plays a Swamp over a
+    // Sea/fetch and strands a tutor fails here, not in production.
 
-    /// The emitted deterministic line as readable `Tag(Card)` steps (`[]` if none).
+    /// The plan as readable `Tag(Card)` steps (`[]` if none).
     fn line(bf: &[&str], hand: &[&str], library: &[&str], max_turn: u32) -> Vec<String> {
+        use super::super::plan::{plan, Land, Step};
         let s = setup(bf, hand, library);
         let nm = |id: ObjId| s.objects.get(&id).map(|o| o.catalog_key.clone()).unwrap_or_default();
-        deterministic_line(&s, PlayerId::Us, max_turn)
-            .map(|l| {
-                l.steps.iter().map(|step| match step {
-                    LineStep::PlayLand(i) => format!("Play({})", nm(*i)),
-                    LineStep::CrackFetch(i) => format!("Crack({})", nm(*i)),
-                    LineStep::CastPetal(i) => format!("Petal({})", nm(*i)),
-                    LineStep::CastRitual(i) => format!("Ritual({})", nm(*i)),
-                    LineStep::CastTutor(i) => format!("Tutor({})", nm(*i)),
-                    LineStep::TapForMana(i) => format!("Tap({})", nm(*i)),
-                    LineStep::Cycle(i) => format!("Cycle({})", nm(*i)),
-                    LineStep::CastCantrip(i) => format!("Cantrip({})", nm(*i)),
-                    LineStep::CastDoomsday(i) => format!("DD({})", nm(*i)),
+        let land = |l: Land| match l {
+            Land::Obj(id) => nm(id),
+            Land::Fetched(f) => format!("{} target", nm(f)),
+        };
+        plan(&s, PlayerId::Us, max_turn)
+            .map(|p| {
+                p.steps.iter().map(|&(_, step)| match step {
+                    Step::PlayLand(i) => format!("Play({})", nm(i)),
+                    Step::CrackFetch { fetch, .. } => format!("Crack({})", nm(fetch)),
+                    Step::Tap { land: l, .. } => format!("Tap({})", land(l)),
+                    Step::CastPetal { id, .. } => format!("Petal({})", nm(id)),
+                    Step::CastRitual(i) => format!("Ritual({})", nm(i)),
+                    Step::CastLed(i) => format!("Led({})", nm(i)),
+                    Step::CastTutor(i) => format!("Tutor({})", nm(i)),
+                    Step::Cycle { id, .. } => format!("Cycle({})", nm(id)),
+                    Step::CastCantrip(i) => format!("Cantrip({})", nm(i)),
+                    Step::CrackLed { id, .. } => format!("CrackLed({})", nm(id)),
+                    Step::CastDoomsday => "DD".to_string(),
                 }).collect()
             })
             .unwrap_or_default()
@@ -4273,7 +3994,7 @@ mod tests {
     fn line_base_bbb_dd_in_hand() {
         assert_eq!(
             line(&["Underground Sea", "Underground Sea", "Underground Sea"], &["Doomsday"], &[], 3),
-            ["DD(Doomsday)"]
+            ["Tap(Underground Sea)", "Tap(Underground Sea)", "Tap(Underground Sea)", "DD"]
         );
     }
 
@@ -4283,7 +4004,7 @@ mod tests {
     fn line_ritual_reduces_to_base() {
         assert_eq!(
             line(&["Underground Sea"], &["Dark Ritual", "Doomsday"], &[], 3),
-            ["Ritual(Dark Ritual)", "DD(Doomsday)"]
+            ["Tap(Underground Sea)", "Ritual(Dark Ritual)", "DD"]
         );
     }
 
@@ -4293,7 +4014,7 @@ mod tests {
     fn line_land_drop_reduces() {
         assert_eq!(
             line(&[], &["Underground Sea", "Dark Ritual", "Doomsday"], &[], 3),
-            ["Play(Underground Sea)", "Ritual(Dark Ritual)", "DD(Doomsday)"]
+            ["Play(Underground Sea)", "Tap(Underground Sea)", "Ritual(Dark Ritual)", "DD"]
         );
     }
 
@@ -4303,7 +4024,7 @@ mod tests {
     fn line_crack_inplay_fetch_reduces() {
         assert_eq!(
             line(&["Polluted Delta"], &["Dark Ritual", "Doomsday"], &["Underground Sea"], 3),
-            ["Crack(Polluted Delta)", "Ritual(Dark Ritual)", "DD(Doomsday)"]
+            ["Crack(Polluted Delta)", "Tap(Polluted Delta target)", "Ritual(Dark Ritual)", "DD"]
         );
     }
 
@@ -4348,7 +4069,7 @@ mod tests {
     fn line_petal_reduces() {
         assert_eq!(
             line(&["Underground Sea", "Underground Sea"], &["Lotus Petal", "Doomsday"], &[], 3),
-            ["Petal(Lotus Petal)", "DD(Doomsday)"]
+            ["Petal(Lotus Petal)", "Tap(Underground Sea)", "Tap(Underground Sea)", "Tap(Lotus Petal)", "DD"]
         );
     }
 

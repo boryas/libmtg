@@ -679,8 +679,8 @@ mod tests {
         // Sea it would eat is the turn-2 mana. The line is the plain tutor line.
         let st = state_with_hand(&deck, &["Underground Sea", "Personal Tutor", "Edge of Autumn", "Dark Ritual", "Jace, Wielder of Mysteries", "Thoughtseize", "Force of Will"]);
         assert_eq!(recipe::deterministic_cast_turn(&st, us, 2), Some(2));
-        let line = recipe::deterministic_line(&st, us, 2).expect("line");
-        assert!(!line.steps.iter().any(|s| matches!(s, recipe::LineStep::Cycle(_) | recipe::LineStep::TapForMana(_))), "{:?}", line.steps);
+        let p = super::super::plan::plan(&st, us, 2).expect("plan");
+        assert!(!p.steps.iter().any(|(_, s)| matches!(s, super::super::plan::Step::Cycle { .. })), "{}", p.render(&st));
         // Sea → Tutor, Petal → Ponder (keeps Doomsday on top, draws it), Petal → Ritual → Doomsday.
         let st = state_with_hand(&deck, &["Underground Sea", "Personal Tutor", "Ponder", "Lotus Petal", "Lotus Petal", "Dark Ritual", "Jace, Wielder of Mysteries"]);
         assert_eq!(recipe::deterministic_cast_turn(&st, us, 2), Some(1));

@@ -34,6 +34,7 @@ pub mod mull;
 /// conditional replay of speculative keeps.
 pub mod ladder;
 pub mod oracle;
+pub mod plan;
 pub mod t1ladder;
 
 mod learned_gen;
@@ -135,6 +136,8 @@ pub struct GoldfishStats {
     /// games where she flipped (both from the event log).
     pub tamiyo_cast: u32,
     pub tamiyo_flipped: u32,
+    /// Games in which a plan step the planner emitted was not offered by the engine.
+    pub plan_fails: u32,
     /// Of the sends (terminal games), how many resolved Doomsday vs popped The Fantasticar.
     /// `dd_sends + car_sends == sends`; the split shows which wincon actually carried the deck.
     pub dd_sends: u32,
@@ -358,6 +361,24 @@ where
                 || state.graveyard_of(PlayerId::Us).any(|c| pay(&c.catalog_key))
         };
         if found_payoff { stats.found_payoff += 1; }
+        if let Some(fail) = state.decision_log.iter().find(|l| l.starts_with("PLAN-FAIL")) {
+            stats.plan_fails += 1;
+            // `PLAN_FAIL_SHOW`: print each refused step with the plan it belonged to.
+            if std::env::var_os("PLAN_FAIL_SHOW").is_some() {
+                let plan = state.decision_log.iter().filter(|l| l.contains(": plan T")).last().map_or("", |s| s.as_str());
+                let kept = state.decision_log.iter().find(|l| l.starts_with("KEPT")).map_or("", |s| s.as_str());
+                eprintln!("{fail}\n    {plan}\n    {kept}");
+                // `PLAN_FAIL_SHOW=full`: the whole decision and play log of the game.
+                if std::env::var("PLAN_FAIL_SHOW").is_ok_and(|v| v == "full") {
+                    for l in &state.decision_log {
+                        eprintln!("    intent: {l}");
+                    }
+                    for l in state.log.iter().filter(|l| l.contains("[us")) {
+                        eprintln!("    play:   {l}");
+                    }
+                }
+            }
+        }
         if state.spell_cast_this_game(PlayerId::Us, "Tamiyo, Inquisitive Student") > 0 {
             stats.tamiyo_cast += 1;
             if state.transforms_this_game(PlayerId::Us) > 0 { stats.tamiyo_flipped += 1; }
@@ -726,12 +747,26 @@ pub fn run_goldfish_fixed_hand_opts(
     on_play: bool,
     desperation: bool,
 ) -> f64 {
+    run_goldfish_fixed_hand_fails(deck, hand, cutoff, games, on_play, desperation).0
+}
+
+/// [`run_goldfish_fixed_hand_opts`] with the number of games in which the engine refused
+/// a plan step (see `GoldfishStats::plan_fails`).
+pub fn run_goldfish_fixed_hand_fails(
+    deck: &[(String, i32, String)],
+    hand: &[String],
+    cutoff: u32,
+    games: u32,
+    on_play: bool,
+    desperation: bool,
+) -> (f64, u32) {
     let catalog = build_catalog();
     let opp_deck: Vec<(String, i32, String)> =
         vec![("Island".to_string(), 60, "main".to_string())];
     let cutoff_u8 = (cutoff.min(u8::MAX as u32) as u8).max(1);
     let mut rng = rand::rngs::SmallRng::from_entropy();
     let mut wins = 0u32;
+    let mut fails = 0u32;
     for _ in 0..games {
         let scenario = Scenario {
             us_label: "doomsday".to_string(),
@@ -751,8 +786,11 @@ pub fn run_goldfish_fixed_hand_opts(
         if state.terminal && state.current_turn <= cutoff_u8 {
             wins += 1;
         }
+        if state.decision_log.iter().any(|l| l.starts_with("PLAN-FAIL")) {
+            fails += 1;
+        }
     }
-    wins as f64 / games as f64
+    (wins as f64 / games as f64, fails)
 }
 
 /// Estimate a hand's E[time-to-Doomsday], censored at `horizon` (never-cast counts as `horizon`).
@@ -999,7 +1037,7 @@ pub fn run_goldfish_fixed_hand_trace(
             };
             out.push(format!("════ LOSS #{got_l} — {o} ════"));
         }
-        for l in state.decision_log.iter().filter(|l| l.starts_with("KEPT") || l.starts_with('T')) {
+        for l in state.decision_log.iter().filter(|l| l.starts_with("KEPT") || l.starts_with('T') || l.starts_with("PLAN-")) {
             out.push(format!("  intent: {l}"));
         }
         for l in &state.log {

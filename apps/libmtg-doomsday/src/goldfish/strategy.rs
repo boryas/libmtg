@@ -23,6 +23,7 @@ use std::cmp::Ordering;
 use libmtg_engine::*;
 use rand::{rngs::SmallRng, SeedableRng};
 
+use super::plan::{self, Land, Plan, Step};
 use super::recipe::{self, CardRole};
 
 const DOOMSDAY: &str = "Doomsday";
@@ -84,6 +85,12 @@ pub struct DDGoldfishStrategy {
     /// Form of the first seven dealt, recorded for the STATS line.
     form7: Option<super::mull::HandForm>,
     decisions: Vec<String>,
+    /// The deterministic plan being executed (see [`DDGoldfishStrategy::follow_plan`]).
+    plan: Option<ActivePlan>,
+    /// Choices the next engine callback must make, set by the plan step that needs them.
+    want_color: Option<Color>,
+    want_sacrifice: Option<ObjId>,
+    want_fetch_colors: Option<[Option<Color>; 2]>,
 }
 
 impl DDGoldfishStrategy {
@@ -108,6 +115,10 @@ impl DDGoldfishStrategy {
             desperate: true,
             form7: None,
             decisions: Vec::new(),
+            plan: None,
+            want_color: None,
+            want_sacrifice: None,
+            want_fetch_colors: None,
         }
     }
 
@@ -208,41 +219,6 @@ impl DDGoldfishStrategy {
         state
             .hand_of(who)
             .any(|c| recipe::card_role(state, who, c.id) == CardRole::Payoff)
-    }
-
-    /// A complete recipe is assemblable this turn — emit the next mana-assembly
-    /// step toward casting Doomsday. We try the steps that don't spend a card first
-    /// (land drop, then deploy a petal, then crack a fetch) and only cast a ritual
-    /// if still short; `choose_action` casts Doomsday itself as soon as it becomes
-    /// castable, so a ritual is only ever cast when genuinely needed.
-    fn assemble_step(&self, state: &SimState, who: PlayerId, legal: &[LegalAction]) -> Option<LegalAction> {
-        use CardRole::*;
-        // 0. If the deterministic line runs through a tutor (Personal Tutor) and we
-        //    don't yet hold Doomsday, cast the tutor to put it on top — otherwise we
-        //    assemble BBB for a payoff we never acquire. Falls through to a land drop
-        //    when no blue source is online yet, then casts the tutor on re-entry.
-        if !self.holds_payoff(state, who) {
-            if let Some(a) = first_cast(state, who, legal, &[PayoffTutor]) {
-                return Some(a);
-            }
-        }
-        // 1. Play a black source (untapped land / fetch / tapland).
-        if let Some(a) = best_land_drop(state, who, legal, &[BlackLandUntapped, Fetch, BlackLandTapped]) {
-            return Some(a);
-        }
-        // 2. Deploy a free mana artifact (Lotus Petal).
-        if let Some(a) = first_cast(state, who, legal, &[Petal]) {
-            return Some(a);
-        }
-        // 3. Crack a fetch already in play to get a black source online.
-        if let Some(a) = fetch_activation(state, legal) {
-            return Some(a);
-        }
-        // 4. Cast a ritual (Dark Ritual) to finish the mana.
-        if let Some(a) = first_cast(state, who, legal, &[Ritual]) {
-            return Some(a);
-        }
-        None
     }
 
     /// Cast Tamiyo with mana that would otherwise go unused: only when this window is
@@ -492,45 +468,133 @@ fn cast_named(state: &SimState, legal: &[LegalAction], name: &str) -> Option<Leg
         .cloned()
 }
 
-/// Translate one emitted [`recipe::LineStep`] into the matching legal engine action
-/// for *this* window, if it is available now. The strategy executes the first step
-/// of the freshly-emitted line that is currently legal, so the engine's state
-/// advance + re-emission walks the multi-turn line.
-fn line_step_action(state: &SimState, who: PlayerId, step: recipe::LineStep, legal: &[LegalAction]) -> Option<LegalAction> {
-    use recipe::LineStep;
-    if let LineStep::TapForMana(id) = step {
-        return float_mana(state, who, id, legal);
-    }
-    let hits = |a: &LegalAction| match step {
-        LineStep::PlayLand(id) => matches!(a, LegalAction::LandDrop(x) if *x == id),
-        LineStep::CrackFetch(id) => {
-            matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == id)
-        }
-        LineStep::Cycle(id) => {
-            matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == id)
-        }
-        LineStep::TapForMana(_) => false, // chosen by colour below
-        LineStep::CastPetal(id)
-        | LineStep::CastRitual(id)
-        | LineStep::CastTutor(id)
-        | LineStep::CastCantrip(id)
-        | LineStep::CastDoomsday(id) => {
-            matches!(a, LegalAction::CastSpell { card_id, .. } if *card_id == id)
-        }
-    };
-    legal.iter().find(|a| hits(a)).cloned()
+/// A plan in execution: the next step, the lands the plan's fetches found, and the fetch
+/// whose target is still to be identified (the land in play after it resolves).
+struct ActivePlan {
+    plan: Plan,
+    next: usize,
+    fetched: Vec<(ObjId, ObjId)>,
+    pending_fetch: Option<(ObjId, Vec<ObjId>)>,
 }
 
-/// Follow the solved deterministic line: emit the first of its steps that is legal
-/// this window. `None` only when the emitter can't build a line (exotic source it
-/// doesn't model) — the caller logs + falls back so we can measure that gap.
-fn follow_line(state: &SimState, who: PlayerId, legal: &[LegalAction], max_turn: u32)
-    -> Option<LegalAction>
-{
-    let line = recipe::deterministic_line(state, who, max_turn)?;
-    // A real line may have nothing to do *this* window (it matures next turn) — return
-    // an explicit Pass so the caller doesn't fall back as if the emitter failed.
-    Some(line.steps.iter().find_map(|&s| line_step_action(state, who, s, legal)).unwrap_or(LegalAction::Pass))
+fn activate(legal: &[LegalAction], id: ObjId) -> Option<LegalAction> {
+    legal.iter().find(|a| matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == id)).cloned()
+}
+
+fn cast_id(legal: &[LegalAction], id: ObjId) -> Option<LegalAction> {
+    legal.iter().find(|a| matches!(a, LegalAction::CastSpell { card_id, .. } if *card_id == id)).cloned()
+}
+
+/// The mana activation of `source` making `color` (`None`: any of its abilities).
+fn tap_for(state: &SimState, source: ObjId, color: Option<Color>, legal: &[LegalAction]) -> Option<LegalAction> {
+    let def = state.def_of(source)?;
+    legal.iter().find(|a| match a {
+        LegalAction::ActivateManaAbility { source_id, ability_index } => {
+            *source_id == source && color.map_or(true, |c| def.mana_abilities().get(*ability_index).is_some_and(|ma| ma.produces.contains(&c)))
+        }
+        _ => false,
+    }).cloned()
+}
+
+fn describe(state: &SimState, a: &LegalAction) -> String {
+    let nm = |id: &ObjId| state.objects.get(id).map_or("?", |o| o.catalog_key.as_str()).to_string();
+    match a {
+        LegalAction::Pass => "pass".into(),
+        LegalAction::LandDrop(id) => format!("play {}", nm(id)),
+        LegalAction::CastSpell { card_id, .. } => format!("cast {}", nm(card_id)),
+        LegalAction::ActivateAbility { source_id, .. } => format!("activate {}", nm(source_id)),
+        LegalAction::ActivateManaAbility { source_id, .. } => format!("mana {}", nm(source_id)),
+    }
+}
+
+impl DDGoldfishStrategy {
+    /// Execute the next step of the deterministic plan by `horizon`, planning first when
+    /// none is active. `None` when there is no plan or it is spent. A step the engine does
+    /// not offer waits while something is on the stack; otherwise it is logged as
+    /// `PLAN-FAIL` and the plan dropped — the planner/engine mismatch is measured, never
+    /// reinterpreted.
+    fn follow_plan(&mut self, state: &SimState, who: PlayerId, legal: &[LegalAction], horizon: u32) -> Option<LegalAction> {
+        if self.plan.is_none() {
+            let p = plan::plan(state, who, horizon)?;
+            self.dlog(format!("T{}: plan T{}: {}", state.current_turn, p.turn, p.render(state).replace('\n', "; ")));
+            self.plan = Some(ActivePlan { plan: p, next: 0, fetched: Vec::new(), pending_fetch: None });
+        }
+        let turn = state.current_turn as u32;
+        if let Some((f, before)) = self.plan.as_mut().and_then(|ap| ap.pending_fetch.take()) {
+            let found = state.permanents_of(who).map(|p| p.id).find(|id| !before.contains(id) && state.def_of(*id).is_some_and(|d| d.is_land()));
+            match found {
+                Some(id) => self.plan.as_mut().unwrap().fetched.push((f, id)),
+                None => return self.plan_fail(state, format!("fetch {} found no land", Self::nm(state, f)), legal),
+            }
+        }
+        let (step_turn, step, fetched) = {
+            let ap = self.plan.as_ref().unwrap();
+            let Some(&(t, st)) = ap.plan.steps.get(ap.next) else { return None };
+            (t, st, ap.fetched.clone())
+        };
+        if step_turn > turn {
+            return Some(LegalAction::Pass);
+        }
+        if step_turn < turn {
+            return self.plan_fail(state, format!("{step:?} of turn {step_turn} left behind"), legal);
+        }
+        let land_id = |l: Land| match l {
+            Land::Obj(id) => Some(id),
+            Land::Fetched(f) => fetched.iter().find(|&&(x, _)| x == f).map(|&(_, id)| id),
+        };
+        let action = match step {
+            Step::PlayLand(id) => legal.iter().find(|a| matches!(a, LegalAction::LandDrop(x) if *x == id)).cloned(),
+            Step::CrackFetch { fetch, colors } => {
+                self.want_fetch_colors = Some(colors);
+                activate(legal, fetch)
+            }
+            Step::Tap { land, color } => {
+                self.want_color = color;
+                land_id(land).and_then(|id| tap_for(state, id, color, legal))
+            }
+            Step::CastPetal { id, .. } | Step::CastRitual(id) | Step::CastLed(id) | Step::CastTutor(id) | Step::CastCantrip(id) => cast_id(legal, id),
+            Step::Cycle { id, sacrifice } => {
+                self.want_sacrifice = sacrifice.and_then(land_id);
+                activate(legal, id)
+            }
+            Step::CrackLed { id, color } => {
+                self.want_color = Some(color);
+                tap_for(state, id, Some(color), legal)
+            }
+            Step::CastDoomsday => cast_named(state, legal, DOOMSDAY),
+        };
+        match action {
+            Some(a) => {
+                let ap = self.plan.as_mut().unwrap();
+                ap.next += 1;
+                if let Step::CrackFetch { fetch, .. } = step {
+                    ap.pending_fetch = Some((fetch, state.permanents_of(who).map(|p| p.id).collect()));
+                }
+                Some(a)
+            }
+            None if !state.stack.is_empty() => {
+                let offered: Vec<String> = legal.iter().map(|a| describe(state, a)).collect();
+                self.dlog(format!("PLAN-WAIT T{}: {step:?} with the stack non-empty; offered [{}]", state.current_turn, offered.join(", ")));
+                Some(LegalAction::Pass)
+            }
+            None => self.plan_fail(state, format!("{step:?} not offered"), legal),
+        }
+    }
+
+    /// While a plan runs, the Doomsday a look reveals is the one the plan is drawing.
+    fn plan_wants(&self, state: &SimState, id: ObjId) -> bool {
+        self.plan.is_some() && state.objects.get(&id).is_some_and(|o| o.catalog_key == DOOMSDAY)
+    }
+
+    fn plan_fail(&mut self, state: &SimState, what: String, legal: &[LegalAction]) -> Option<LegalAction> {
+        let offered: Vec<String> = legal.iter().map(|a| describe(state, a)).collect();
+        self.dlog(format!("PLAN-FAIL T{}: {what}; offered [{}]", state.current_turn, offered.join(", ")));
+        self.plan = None;
+        self.want_color = None;
+        self.want_sacrifice = None;
+        self.want_fetch_colors = None;
+        None
+    }
 }
 
 /// `mana value` of a cost string (digits → generic, each W/U/B/R/G/C → 1).
@@ -827,6 +891,15 @@ impl Strategy for DDGoldfishStrategy {
         // (2) a protected-mode counter-war — countering the opponent's counter aimed at our
         // payoff (or at our own counter defending it). Every other window passes.
         if !state.stack.is_empty() {
+            // (3) a plan step that belongs in this window: LED cracked under the draw.
+            let led_step_due = self.plan.as_ref().is_some_and(|ap| {
+                matches!(ap.plan.steps.get(ap.next), Some(&(t, Step::CrackLed { .. })) if t == state.current_turn as u32)
+            });
+            if led_step_due {
+                if let Some(a) = self.follow_plan(state, who, legal, self.cutoff.max(1)) {
+                    return a;
+                }
+            }
             if self.car_enabled
                 && !block_send
                 && state.permanents_of(who).any(|p| p.catalog_key == FANTASTICAR)
@@ -882,7 +955,13 @@ impl Strategy for DDGoldfishStrategy {
                 return a;
             }
         }
-        // 1) Cast Doomsday the instant it is castable (unless a protected mode blocks the
+        // 1) The deterministic plan, when one exists, is executed and nothing else.
+        if !block_send {
+            if let Some(a) = self.follow_plan(state, who, legal, self.cutoff.max(1)) {
+                return a;
+            }
+        }
+        // 1') Cast Doomsday the instant it is castable (unless a protected mode blocks the
         //    naked send — then fall through to develop / dig toward protection).
         if !block_send {
             if let Some(a) = cast_named(state, legal, DOOMSDAY) {
@@ -893,9 +972,7 @@ impl Strategy for DDGoldfishStrategy {
         // 1a) Free cyclers (Street Wraith) are cycled on sight: a free look that no line
         //     ever needs as a card — except to draw a tutored Doomsday the same turn, so
         //     a pending tutor line casts the tutor first.
-        if let Some(a) = free_cycle(state, who, legal)
-            .filter(|_| !recipe::tutor_line_pending(state, who, self.cutoff.max(1)))
-        {
+        if let Some(a) = free_cycle(state, who, legal) {
             self.dlog(format!("T{}: cycle", state.current_turn));
             return a;
         }
@@ -933,26 +1010,7 @@ impl Strategy for DDGoldfishStrategy {
                 }
             }
         }
-        // 2) SETTLE vs GAMBLE — keyed on the solver's det-ttd / min-ttd (no thresholds).
         let mn = recipe::min_ttd(state, who, self.cutoff.max(1));
-        if det.is_some() && !block_send {
-            // A GUARANTEED line lands by the cutoff → SETTLE: execute it, and ONLY it.
-            // We do NOT dig here — digging could spend a resource the line needs (e.g.
-            // sac a petal to cantrip, then whiff and fail to cast). If there's nothing
-            // to assemble this window, pass and let the line mature next turn.
-            self.dlog(format!("T{}: settle (det-ttd={:?}, min-ttd={:?})", state.current_turn, det, mn));
-            // FOLLOW the solved line — execute its next legal step, nothing else.
-            if let Some(a) = follow_line(state, who, legal, self.cutoff.max(1)) {
-                if matches!(a, LegalAction::Pass) {
-                    if let Some(t) = self.cheeky_tamiyo(state, who, legal) { return t; }
-                }
-                return a;
-            }
-            // Emitter gap (an unmodelled source): log it so we can measure how often
-            // the follow-the-line path is incomplete, then fall back.
-            self.dlog(format!("T{}: settle FALLBACK — line emitter gap", state.current_turn));
-            return self.assemble_step(state, who, legal).unwrap_or(LegalAction::Pass);
-        }
         // 3) No guaranteed line by the cutoff → GAMBLE. Per the policy: if even the
         //    optimistic min-ttd is > cutoff (no possible win with the current cards),
         //    FILTER to actions that can pull min-ttd back under — first rip a fetch (it
@@ -981,7 +1039,7 @@ impl Strategy for DDGoldfishStrategy {
         //    line if one exists (better late than never), unless a protected mode is still
         //    refusing the naked send.
         if !block_send {
-            if let Some(a) = follow_line(state, who, legal, FALLBACK_HORIZON) {
+            if let Some(a) = self.follow_plan(state, who, legal, FALLBACK_HORIZON) {
                 if !matches!(a, LegalAction::Pass) { return a; }
             }
         }
@@ -1033,6 +1091,9 @@ impl Strategy for DDGoldfishStrategy {
 
     /// See [`float_color`].
     fn choose_mana_color(&mut self, state: &SimState, _who: PlayerId, _source_id: ObjId, produces: &[Color]) -> Option<Color> {
+        if let Some(c) = self.want_color.take().filter(|c| produces.contains(c)) {
+            return Some(c);
+        }
         let want = float_color(state, self.player_id);
         produces.iter().copied().find(|&c| c == want).or_else(|| produces.first().copied())
     }
@@ -1040,6 +1101,9 @@ impl Strategy for DDGoldfishStrategy {
     /// A sacrifice cost (Edge of Autumn's land) takes a tapped permanent first — its mana
     /// is already in the pool — then the land the line values least.
     fn sacrifice_choice(&mut self, _who: PlayerId, candidates: &[ObjId], state: &SimState) -> Option<ObjId> {
+        if let Some(id) = self.want_sacrifice.take().filter(|id| candidates.contains(id)) {
+            return Some(id);
+        }
         let who = self.player_id;
         candidates.iter().copied().min_by_key(|&id| {
             let tapped = state.permanents_of(who).any(|p| p.id == id && p.bf().is_some_and(|bf| bf.tapped));
@@ -1053,6 +1117,12 @@ impl Strategy for DDGoldfishStrategy {
     /// shuffle + ordering decision falls out of `P(cast by cutoff)`.
     fn order_top_library(&mut self, cards: &[ObjId], state: &SimState) -> Vec<ObjId> {
         let who = self.player_id;
+        if let Some(dd) = cards.iter().copied().find(|&id| self.plan_wants(state, id)) {
+            self.pending_shuffle = false;
+            let mut out = vec![dd];
+            out.extend(cards.iter().copied().filter(|&id| id != dd));
+            return out;
+        }
         let revealed: Vec<String> = cards.iter()
             .filter_map(|id| state.objects.get(id).map(|c| c.catalog_key.clone()))
             .collect();
@@ -1124,10 +1194,26 @@ impl Strategy for DDGoldfishStrategy {
                 strip_priority(state.objects.get(&id).map_or("", |o| o.catalog_key.as_str()))
             });
         }
+        if let Some(dd) = choices.iter().copied().find(|&id| self.plan_wants(state, id)) {
+            return Some(dd);
+        }
         let src_def = state.def_of(effect_id)
             .or_else(|| state.objects.get(&effect_id).and_then(|o| state.catalog.get(&o.catalog_key)));
         let is_fetch = src_def.map_or(false, |d| d.abilities().iter().any(|a| a.is_fetch_ability()));
         let to_top = src_def.map_or(false, |d| d.library_top_tutor().is_some());
+        if let (true, Some(colors)) = (is_fetch, self.want_fetch_colors.take()) {
+            // The plan's fetch: a land making every colour it is tapped for, a dual first.
+            let want: Vec<Color> = colors.iter().flatten().copied().collect();
+            let def = |id: ObjId| state.objects.get(&id).and_then(|o| state.catalog.get(&o.catalog_key));
+            let makes = |id: ObjId, c: Color| def(id).is_some_and(|d| recipe::produces_color(d, c));
+            let pick = choices.iter().copied()
+                .filter(|&id| def(id).is_some_and(|d| !d.enters_tapped()) && want.iter().all(|&c| makes(id, c)))
+                .max_by_key(|&id| (u8::from(makes(id, Color::Black)) + u8::from(makes(id, Color::Blue)), land_priority(recipe::card_role(state, who, id))));
+            if pick.is_some() {
+                return pick;
+            }
+            self.dlog(format!("PLAN-FAIL T{}: fetch has no target making {:?}", state.current_turn, want));
+        }
         let principled = if is_fetch {
             // A fetched land enters now (like a dig to hand): pick the candidate that
             // most advances the objective, NOT merely "a black source". This prefers a
@@ -1202,6 +1288,9 @@ impl Strategy for DDGoldfishStrategy {
     /// useless still wastes Consider's draw, scoring below a fresh unknown draw → bin.
     /// (So "minimum above cutoff on the keep → bin" is the P = 0 corner of this rule.)
     fn surveil_choice(&mut self, id: ObjId, state: &SimState) -> bool {
+        if self.plan_wants(state, id) {
+            return false;
+        }
         let who = self.player_id;
         let Some(key) = state.objects.get(&id).map(|o| o.catalog_key.clone()) else { return false };
         let keep_p = self.sel_obj(state, who, &[], &[key.as_str()], true);
@@ -1237,6 +1326,9 @@ impl Strategy for DDGoldfishStrategy {
     /// Preordain's scry: choose the kept-on-top arrangement (rest to bottom) that
     /// maximizes P(cast by cutoff) — enumerated over the (≤2-card) reveal.
     fn scry(&mut self, top: &[ObjId], state: &SimState) -> (Vec<ObjId>, Vec<ObjId>) {
+        if let Some(dd) = top.iter().copied().find(|&id| self.plan_wants(state, id)) {
+            return (vec![dd], top.iter().copied().filter(|&id| id != dd).collect());
+        }
         let who = self.player_id;
         let keyed: Vec<(ObjId, String)> = top.iter()
             .filter_map(|&id| state.objects.get(&id).map(|o| (id, o.catalog_key.clone())))
@@ -1277,14 +1369,14 @@ impl Strategy for DDGoldfishStrategy {
         // (expendable), the last-ditch trinary weight buries irrelevant bricks before
         // relevant cards before cantrips.
         let mut expendable: Vec<ObjId> = candidates.iter().copied()
-            .filter(|&id| !self.card_needed(state, id))
+            .filter(|&id| !self.card_needed(state, id) && !self.plan_wants(state, id))
             .collect();
         expendable.sort_by_key(|&id| keep_rank(state, who, id));
         let mut buried: Vec<ObjId> = expendable.into_iter().take(count).collect();
         // If too few are expendable, we must still bury `count` — pad with the
         // lowest-keep-rank of the remaining (needed) cards.
         if buried.len() < count {
-            let mut rest: Vec<ObjId> = candidates.iter().copied().filter(|id| !buried.contains(id)).collect();
+            let mut rest: Vec<ObjId> = candidates.iter().copied().filter(|&id| !buried.contains(&id) && !self.plan_wants(state, id)).collect();
             rest.sort_by_key(|&id| keep_rank(state, who, id));
             for id in rest {
                 if buried.len() >= count { break; }

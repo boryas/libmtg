@@ -256,6 +256,10 @@ struct Args {
     /// Tabulate the induction from a `--t1-ladder` output file instead of evaluating.
     #[arg(long)]
     t1_from: Option<String>,
+    /// Print the deterministic plan (by `--cutoff`) for each hand in FILE (one per line,
+    /// `|`-separated).
+    #[arg(long)]
+    plan_hands: Option<String>,
     /// Turn off the pilot's desperation plays (cycling Edge of Autumn on the cutoff turn)
     /// to measure what they are worth. Applies to the ASAP run and `--sim-hands`.
     #[arg(long)]
@@ -537,6 +541,15 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(path) = &args.plan_hands {
+        let text = std::fs::read_to_string(path).expect("read --plan-hands file");
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let hand: Vec<String> = line.split('|').map(|s| s.trim().to_string()).collect();
+            println!("== {line}\n{}", libmtg_doomsday::goldfish::plan::plan_for_hand(&deck, &hand, args.cutoff));
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if let Some(path) = &args.oracle_hands {
         let text = std::fs::read_to_string(path).expect("read --oracle-hands file");
         let on_play = !args.draw;
@@ -569,12 +582,13 @@ fn main() -> ExitCode {
                 let (cards, prot) = libmtg_doomsday::run_goldfish_fixed_hand_resources(&deck, &hand, args.cutoff, args.games, on_play);
                 println!("{cards:.4}\t{prot:.4}\t{line}");
             } else {
-                let v = if args.ttd {
-                    libmtg_doomsday::run_goldfish_fixed_hand_ttd(&deck, &hand, args.cutoff, args.games, on_play)
+                if args.ttd {
+                    let v = libmtg_doomsday::run_goldfish_fixed_hand_ttd(&deck, &hand, args.cutoff, args.games, on_play);
+                    println!("{v:.4}\t{line}");
                 } else {
-                    libmtg_doomsday::run_goldfish_fixed_hand_opts(&deck, &hand, args.cutoff, args.games, on_play, !args.no_desperation)
-                };
-                println!("{v:.4}\t{line}");
+                    let (v, fails) = libmtg_doomsday::run_goldfish_fixed_hand_fails(&deck, &hand, args.cutoff, args.games, on_play, !args.no_desperation);
+                    println!("{v:.4}\tfails={fails}\t{line}");
+                }
             }
         }
         return ExitCode::SUCCESS;
@@ -674,6 +688,9 @@ fn print_report(s: &GoldfishStats, cutoff: u32) {
     println!("  failed:          {} ({:.1}%)", s.fails, 100.0 * s.fail_rate());
     println!("  mean cast turn:  {:.2}", s.mean_cast_turn());
     println!("  mean protection: {:.2}", s.mean_protection());
+    if s.plan_fails > 0 {
+        println!("  plan steps refused by the engine: {} games ({:.1}%)", s.plan_fails, 100.0 * s.plan_fails as f64 / s.games.max(1) as f64);
+    }
     if s.tamiyo_cast > 0 {
         println!("  Tamiyo cast with spare mana: {} ({:.1}% of games), flipped: {}",
             s.tamiyo_cast, 100.0 * s.tamiyo_cast as f64 / s.games.max(1) as f64, s.tamiyo_flipped);

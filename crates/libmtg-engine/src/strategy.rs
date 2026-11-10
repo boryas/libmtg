@@ -505,7 +505,6 @@ pub(crate) fn collect_legal_actions(state: &SimState, who: PlayerId) -> Vec<Lega
     let hand_cards: Vec<(ObjId, String)> = state.hand_of(who)
         .map(|c| (c.id, c.catalog_key.clone()))
         .collect();
-    let mut seen_names: std::collections::HashSet<String> = Default::default();
     for (card_id, name) in &hand_cards {
         let Some(def) = state.def_of(*card_id) else { continue };
         if def.is_land() { continue; }
@@ -520,9 +519,7 @@ pub(crate) fn collect_legal_actions(state: &SimState, who: PlayerId) -> Vec<Lega
         if def.legendary() && state.permanents_of(who).any(|c| c.catalog_key == name.as_str()) { continue; }
         if !def.target_spec().is_none() && !has_valid_target(def.target_spec(), state, who, *card_id) { continue; }
         if !spell_is_affordable(*card_id, def, state, who) { continue; }
-        if seen_names.insert(name.clone()) {
-            actions.push(LegalAction::CastSpell { card_id: *card_id, face: SpellFace::Main });
-        }
+        actions.push(LegalAction::CastSpell { card_id: *card_id, face: SpellFace::Main });
         // Adventure back-face.
         if let Some(face) = def.adventure() {
             if !face.mana_cost().is_empty() {
