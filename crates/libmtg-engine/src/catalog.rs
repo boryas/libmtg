@@ -655,6 +655,8 @@ pub struct SpellData {
     /// Spell modes (CR 700.2). `None` for default-constructed placeholders;
     /// real spells always have `Some`.
     pub(crate) modes: Option<SpellModes>,
+    /// Activated abilities usable while the card is not a permanent (cycling from hand).
+    pub(crate) abilities: Vec<AbilityDef>,
 }
 
 impl Default for SpellData {
@@ -664,6 +666,7 @@ impl Default for SpellData {
             delve: false,
             subtypes: Vec::new(),
             modes: None,
+            abilities: Vec::new(),
         }
     }
 }
@@ -730,6 +733,21 @@ pub struct ProhibitionDef {
     /// Default: source is on the battlefield (static ability prohibitions).
     /// "This spell can't be countered": tp_on_stack (active while on the stack).
     pub(crate) active_when: TriggerPredicate,
+}
+
+/// What a cantrip does on resolution (see [`CardDef::dig_shape`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigShape {
+    /// Draw `draw`, then put `put_back` cards from hand on top (Brainstorm).
+    DrawPutBack { draw: u32, put_back: u32 },
+    /// Look at the top `look`, reorder, may shuffle, draw one (Ponder).
+    LookMayShuffleDraw { look: u32 },
+    /// Surveil `n`, draw one (Consider).
+    SurveilDraw { n: u32 },
+    /// Scry `n`, draw one (Preordain).
+    ScryDraw { n: u32 },
+    /// Look at `n`, take `take` to hand, rest to the bottom (Flow State's lesser mode).
+    DigTake { n: u32, take: u32 },
 }
 
 #[derive(Clone)]
@@ -901,6 +919,22 @@ fn body_digs(action: &crate::ir::action::Action) -> bool {
     }
 }
 
+/// An opponent `Discard` anywhere in the body. See [`CardDef::strips_opponent_on_resolve`].
+fn body_strips(action: &crate::ir::action::Action) -> bool {
+    use crate::ir::action::{Action, Who};
+    match action {
+        Action::Discard { who: Who::Opponent, .. } => true,
+        Action::Sequence(actions) => actions.iter().any(body_strips),
+        Action::IfThen { then, else_, .. } => {
+            body_strips(then) || else_.as_ref().map_or(false, |e| body_strips(e))
+        }
+        Action::MayDo { action, .. } => body_strips(action),
+        Action::ForEach { body, .. } => body_strips(body),
+        Action::Choose { options, .. } => options.iter().any(|o| body_strips(&o.action)),
+        _ => false,
+    }
+}
+
 /// Total cards a resolve-body lets you SEE for selection — the sum of the counts on
 /// `Draw` / `OrderTop` / `Dig` / `Surveil` / `Scry` / `Look`. (Ponder: OrderTop 3 +
 /// Draw 1 = 4; Brainstorm: Draw 3 = 3; Consider: Surveil 1 + Draw 1 = 2.) Branches
@@ -1024,7 +1058,7 @@ impl CardDef {
             CardKind::Artifact(a) => &a.abilities,
             CardKind::Planeswalker(p) => &p.abilities,
             CardKind::Enchantment(e) => &e.abilities,
-            CardKind::Instant(_) | CardKind::Sorcery(_) => &[],
+            CardKind::Instant(sp) | CardKind::Sorcery(sp) => &sp.abilities,
         }
     }
 
@@ -1209,15 +1243,74 @@ impl CardDef {
         })
     }
 
+    /// The search filter of a fetchland's sacrifice ability — what it can find — read
+    /// from the `Search`→battlefield body. `None` for non-fetches.
+    pub fn fetch_filter(&self) -> Option<&crate::ir::expr::Filter> {
+        use crate::ir::action::Action;
+        use crate::ir::expr::ZoneKindSel;
+        self.abilities().iter().filter(|a| a.is_fetch_ability()).find_map(|a| match a.ir_body.as_ref()? {
+            Action::Search { dest: ZoneKindSel::Battlefield, filter, .. } => Some(filter),
+            _ => None,
+        })
+    }
+
+    /// [`has_cycling_draw`] whose activation spends no mana (Street Wraith's life, Edge
+    /// of Autumn's land): a draw that costs the plan no mana. A sacrifice in the cost is
+    /// reported by [`cycling_sacrifice_filter`].
+    pub fn has_free_cycling_draw(&self) -> bool {
+        self.hand_dig_costs().any(|c| !c.includes_mana())
+    }
+
+    /// The permanent a hand-source draw ability sacrifices to activate (Edge of Autumn:
+    /// a land), or `None` when it sacrifices nothing.
+    pub fn cycling_sacrifice_filter(&self) -> Option<&crate::ir::expr::Filter> {
+        use crate::ir::action::Action;
+        fn find(a: &Action) -> Option<&crate::ir::expr::Filter> {
+            match a {
+                Action::Sacrifice { filter, .. } => Some(filter),
+                Action::Sequence(xs) => xs.iter().find_map(find),
+                _ => None,
+            }
+        }
+        self.hand_dig_costs().find_map(|c| {
+            let crate::ir::ability::CostBody::Ir(a) = c;
+            find(a)
+        })
+    }
+
+    /// Costs of the hand-source activated abilities whose body draws or digs, over both
+    /// the legacy `AbilityDef` list and the IR `abilities`.
+    fn hand_dig_costs(&self) -> impl Iterator<Item = &crate::ir::ability::CostBody> {
+        use crate::ir::ability::AbilityKind;
+        use crate::ir::expr::ZoneKindSel;
+        let legacy = self.abilities().iter().filter_map(|a| {
+            (matches!(a.source_zone, SourceZone::Hand) && a.ir_body.as_ref().map_or(false, body_digs))
+                .then_some(&a.costs)
+        });
+        let ir = self.abilities.iter().filter_map(|a| match &a.kind {
+            AbilityKind::Activated { cost, body, active_zone: ZoneKindSel::Hand, .. } if body_digs(body) => Some(cost),
+            _ => None,
+        });
+        legacy.chain(ir)
+    }
+
+    /// True if resolving this spell makes the opponent discard a card they did not choose
+    /// (Thoughtseize / Duress / Hymn) — a proactive strip. Structural, like
+    /// [`digs_on_resolve`].
+    pub fn strips_opponent_on_resolve(&self) -> bool {
+        use crate::ir::ability::AbilityKind;
+        self.abilities.iter().any(|a| match &a.kind {
+            AbilityKind::OnResolve { modes } => modes.iter().any(|m| body_strips(&m.body)),
+            _ => false,
+        })
+    }
+
     /// True if the card replaces itself via a hand-source activated ability that draws
     /// or digs — a cycling-style free cantrip (e.g. Street Wraith's "discard self, pay
     /// 2 life: draw"). Complements [`digs_on_resolve`] (cast-to-dig cantrips like
     /// Ponder); read structurally from the ability IR, no card names.
     pub fn has_cycling_draw(&self) -> bool {
-        self.abilities().iter().any(|a| {
-            matches!(a.source_zone, SourceZone::Hand)
-                && a.ir_body.as_ref().map_or(false, body_digs)
-        })
+        self.hand_dig_costs().next().is_some()
     }
 
     /// How many cards this card's on-resolve effect lets you SEE for selection — the
@@ -1232,6 +1325,39 @@ impl CardDef {
             }
             _ => None,
         }).unwrap_or(0)
+    }
+
+    /// The selection a cantrip's resolution performs, read from its first mode's body:
+    /// what is seen, what is kept, and whether the rest stays on top. `None` when the body
+    /// is not one of the known dig shapes.
+    pub fn dig_shape(&self) -> Option<DigShape> {
+        use crate::ir::ability::AbilityKind;
+        use crate::ir::action::Action;
+        use crate::ir::expr::Expr;
+        let num = |e: &Expr| match e { Expr::Num(n) => Some(*n as u32), _ => None };
+        let body = self.abilities.iter().find_map(|a| match &a.kind {
+            AbilityKind::OnResolve { modes } => modes.first().map(|m| &m.body),
+            _ => None,
+        })?;
+        let body = match body {
+            Action::IfThen { else_: Some(e), .. } => e.as_ref(),
+            b => b,
+        };
+        match body {
+            Action::Dig { n, take, .. } => Some(DigShape::DigTake { n: num(n)?, take: num(take)? }),
+            Action::Sequence(xs) => match xs.as_slice() {
+                [Action::Draw { n, .. }, Action::PutOnLibrary { count, .. }] => {
+                    Some(DigShape::DrawPutBack { draw: num(n)?, put_back: num(count)? })
+                }
+                [Action::OrderTop { n, .. }, Action::MayDo { .. }, Action::Draw { .. }] => {
+                    Some(DigShape::LookMayShuffleDraw { look: num(n)? })
+                }
+                [Action::Surveil { n, .. }, Action::Draw { .. }] => Some(DigShape::SurveilDraw { n: num(n)? }),
+                [Action::Scry { n, .. }, Action::Draw { .. }] => Some(DigShape::ScryDraw { n: num(n)? }),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// How many cards this card DRAWS on resolve (Brainstorm 3, Ponder/Consider 1) —
@@ -1268,7 +1394,7 @@ impl CardDef {
             CardKind::Artifact(a) => Some(&mut a.abilities),
             CardKind::Planeswalker(p) => Some(&mut p.abilities),
             CardKind::Enchantment(e) => Some(&mut e.abilities),
-            CardKind::Instant(_) | CardKind::Sorcery(_) => None,
+            CardKind::Instant(sp) | CardKind::Sorcery(sp) => Some(&mut sp.abilities),
         }
     }
 

@@ -2559,6 +2559,35 @@
         );
     }
 
+    /// Edge of Autumn's cycling is a hand-zone ability on a sorcery: offered only while a
+    /// land can be sacrificed; activating it bins the Edge and the land and draws a card.
+    #[test]
+    fn edge_of_autumn_cycles_by_sacrificing_a_land() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        state.current_turn = 1;
+        state.current_phase = Some(TurnPosition::Phase(PhaseKind::PreCombatMain));
+        let edge_id = add_hand_card(&mut state, PlayerId::Us, "Edge of Autumn");
+        let top_id = add_library_card(&mut state, PlayerId::Us, "Dark Ritual");
+        recompute(&mut state);
+        let offered = |state: &SimState| strategy::collect_legal_actions(state, PlayerId::Us)
+            .into_iter()
+            .find(|a| matches!(a, LegalAction::ActivateAbility { source_id, .. } if *source_id == edge_id));
+        assert!(offered(&state).is_none(), "no land to sacrifice: cycling must not be offered");
+
+        let sea_id = add_perm(&mut state, PlayerId::Us, "Underground Sea", BattlefieldState::new());
+        recompute(&mut state);
+        let Some(LegalAction::ActivateAbility { ability_index, .. }) = offered(&state) else {
+            panic!("cycling should be offered with a land in play");
+        };
+        let ab = state.def_of(edge_id).unwrap().abilities()[ability_index].clone();
+        run_activate_submachine(&mut state, 1, PlayerId::Us, edge_id, &ab);
+        resolve_top_of_stack(&mut state, 1, PlayerId::Us);
+        assert_eq!(state.objects[&sea_id].zone(), Some(Zone::Graveyard), "the land is sacrificed");
+        assert_eq!(state.objects[&edge_id].zone(), Some(Zone::Graveyard), "the Edge is discarded");
+        assert!(state.hand_of(PlayerId::Us).any(|c| c.id == top_id), "a card is drawn");
+    }
+
     #[test]
     fn test_leyline_redirects_gy_to_exile() {
         let mut state = make_state();

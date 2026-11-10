@@ -267,6 +267,7 @@ fn all_cards() -> Vec<CardDef> {
         ponder(),
         boomerang_basics(),
         thoughtseize(),
+        duress(),
         unearth(),
         hymn_to_tourach(),
         edge_of_autumn(),
@@ -2814,6 +2815,50 @@ fn thoughtseize() -> CardDef {
     card
 }
 
+/// Thoughtseize's shape restricted to noncreature, nonland cards, no life.
+fn duress() -> CardDef {
+    use crate::ir::ability::{Ability, AbilityKind, IrSpellMode};
+    use crate::ir::action::{Action, Who as IrWho};
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel, ZoneSel};
+    let mut card = simple("Duress", CardKind::Sorcery(SpellData {
+        mana_cost: "B".to_string(),
+        modes: None,
+        ..Default::default()
+    }), parse_colors("B", false, false), None);
+    card.abilities = vec![Ability {
+        kind: AbilityKind::OnResolve {
+            modes: vec![IrSpellMode {
+                target_spec: TargetSpec::None,
+                body: Action::Sequence(vec![
+                    Action::Reveal {
+                        who: IrWho::Opponent,
+                        what: Expr::AllObjects {
+                            zone: ZoneSel::Global(ZoneKindSel::Hand),
+                            bind: "h",
+                            filter: Box::new(Expr::Not(Box::new(Expr::Eq(
+                                Box::new(Expr::Owner(Box::new(Expr::Ctx(Ctx::Var("h"))))),
+                                Box::new(Expr::Ctx(Ctx::Controller)),
+                            )))),
+                        },
+                    },
+                    Action::Discard {
+                        who: IrWho::Opponent,
+                        count: Expr::Num(1),
+                        at_random: false,
+                        filter: Some(ir_and(
+                            ir_not(ir_type(CardType::Land)),
+                            ir_not(ir_type(CardType::Creature)),
+                        )),
+                    },
+                ]),
+            }],
+        },
+        text: Some("Target opponent reveals their hand. You choose a noncreature, nonland card from it. That player discards that card."),
+    }];
+    card
+}
+
 /// Return target creature from your graveyard to play. CR 701.14.
 /// Reanimation modeled with the generic `Move` (graveyard → battlefield), not a
 /// dedicated reanimate primitive.
@@ -2875,18 +2920,46 @@ fn hymn_to_tourach() -> CardDef {
     card
 }
 
-/// Cycling: discard this card, sacrifice a land you control → draw a card.
-/// Modeled as a hand-zone activated ability. Cast cost {G}{W} rarely used.
+/// {G}{W} sorcery; its cast effect (basic land search) is not modeled. Cycling—Sacrifice
+/// a land: a hand-zone activated ability like Street Wraith's, whose cost sacrifices a
+/// land instead of paying life. CR 702.28.
 fn edge_of_autumn() -> CardDef {
-    simple("Edge of Autumn", CardKind::Sorcery(SpellData {
+    use crate::ir::ability::{Ability, AbilityKind};
+    use crate::ir::action::{Action, Who};
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, ZoneKindSel};
+    let mut def = simple("Edge of Autumn", CardKind::Sorcery(SpellData {
         mana_cost: "GW".to_string(),
-        // Hand ability: discard self + sacrifice a land → draw 1.
-        // Modeled via AbilityDef on SpellData is not standard; the TOML used `abilities`
-        // at the top level. Since SpellData has no abilities field, this card has no
-        // castable effects but the hand ability is registered via the cycling-like path
-        // in strategy. Future work: add `abilities` to SpellData.
         ..Default::default()
-    }), parse_colors("GW", false, false), None)
+    }), parse_colors("GW", false, false), None);
+    def.abilities.push(Ability {
+        kind: AbilityKind::Activated {
+            // The discard is `Move` of the source, as in Street Wraith's cycling (the
+            // activation pipeline has already lifted the hand source onto the stack).
+            cost: CostBody::Ir(Action::Sequence(vec![
+                Action::Move {
+                    what: Expr::Ctx(Ctx::Source),
+                    to: ZoneKindSel::Graveyard,
+                    to_owner: None,
+                    bind_as: None,
+                },
+                Action::Sacrifice {
+                    who: Who::You,
+                    filter: ir_type(CardType::Land),
+                    count: Expr::Num(1),
+                    bind_as: None,
+                },
+            ])),
+            target_spec: TargetSpec::None,
+            choice_spec: None,
+            body: Action::Draw { who: Who::You, n: Expr::Num(1) },
+            timing: ActivationTiming::Default,
+            activation_condition: None,
+            active_zone: ZoneKindSel::Hand,
+        },
+        text: Some("Cycling—Sacrifice a land. (Sacrifice a land, Discard this card: Draw a card.)"),
+    });
+    def
 }
 
 /// Search your library for a sorcery card, put it on top. CR 700.3, CR 701.19.

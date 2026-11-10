@@ -40,6 +40,12 @@ pub trait Strategy {
         AnnounceChoice { chosen_mode: 0, alt_cost_index: None, chosen_x: 3 }
     }
 
+    /// The colour to make when a mana ability is activated on its own (not while paying a
+    /// cost — CR 605.3a), given the colours it can produce. Default: the first.
+    fn choose_mana_color(&mut self, _state: &SimState, _who: PlayerId, _source_id: ObjId, produces: &[Color]) -> Option<Color> {
+        produces.first().copied()
+    }
+
     /// 601.2g: pick a mana ability to activate, or None to stop.
     /// Called in a loop during ActivateMana. Default: auto_tap_plan heuristic.
     fn choose_mana_ability(&mut self, state: &SimState, who: PlayerId,
@@ -550,12 +556,13 @@ pub(crate) fn collect_legal_actions(state: &SimState, who: PlayerId) -> Vec<Lega
         }
     }
 
-    // ── Mana abilities with non-default timing (LED: instant-only) ─────────
+    // ── Mana abilities ──────────────────────────────────────────────────────
+    // Default-timing ones are also paid from inside the mana sub-loop; offering them here
+    // too lets a player tap for mana ahead of a cost that removes the source (CR 605.3a).
     for (perm_id, untapped) in &perms {
         let Some(def) = state.def_of(*perm_id) else { continue };
         for (idx, ma) in def.mana_abilities().iter().enumerate() {
             if !ma.activatable { continue; }
-            if ma.timing == ActivationTiming::Default { continue; } // handled in mana sub-loop
             if ma.timing == ActivationTiming::Sorcery && !state.stack.is_empty() { continue; }
             if !matches!(ma.source_zone, SourceZone::Battlefield) { continue; }
             if ma.costs.requires_tap_self() && !untapped { continue; }

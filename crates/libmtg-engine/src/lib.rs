@@ -48,7 +48,7 @@ pub use snapshot::{
 // Primitive state/decision vocabulary the concrete strategies read. These are
 // projections of materialized state, not heuristics (those live in content).
 pub use catalog::{
-    CardDef, CardKind, ManaCost, Keyword, SourceZone, ActivationTiming, AbilityDef,
+    CardDef, CardKind, DigShape, ManaCost, Keyword, SourceZone, ActivationTiming, AbilityDef,
     ManaAbility, AddedMana, parse_mana_cost,
 };
 pub use predicates::{obj_matches, has_valid_target, pick_targets, legal_targets, is_protected_from};
@@ -1934,6 +1934,18 @@ impl SimState {
 
     /// Mutate zone field only — no triggers, no logging. Use `change_zone` for that.
     /// Maintains `library_order` when entering or leaving Library zone.
+    /// State-construction companion to [`place_card`]: move a card between hidden zones
+    /// (hand / library / graveyard / exile) without game semantics — no events, no
+    /// triggers. A library destination is the bottom. Battlefield and stack are refused:
+    /// they need materialization or the cast pipeline.
+    pub fn rezone(&mut self, id: ObjId, zone: Zone) {
+        assert!(
+            !matches!(zone, Zone::Battlefield | Zone::Stack),
+            "rezone: battlefield/stack need place_card or the cast pipeline"
+        );
+        self.set_card_zone(id, zone);
+    }
+
     fn set_card_zone(&mut self, id: ObjId, zone: Zone) {
         let (old_zone, owner) = match self.objects.get(&id) {
             Some(c) => (c.zone(), c.owner),
@@ -2127,6 +2139,13 @@ impl SimState {
             matches!(&e.event, GameEvent::SpellCast { caster, card_id, .. }
                 if *caster == who
                     && self.objects.get(card_id).map_or(false, |o| o.catalog_key == name))
+        }) as u32
+    }
+
+    /// How many of `who`'s permanents have transformed this game (read from the event log).
+    pub fn transforms_this_game(&self, who: PlayerId) -> u32 {
+        self.event_log.count(crate::ir::event_log::Window::ThisGame, |e| {
+            matches!(&e.event, GameEvent::Transformed { controller, .. } if *controller == who)
         }) as u32
     }
 
@@ -4057,7 +4076,15 @@ fn handle_priority_round(
             }
             LegalAction::ActivateManaAbility { source_id, ability_index } => {
                 // Mana abilities resolve immediately and don't pass priority (CR 605.3b).
-                let act = ManaActivation { source_id, ability_index, color_choice: None };
+                let produces: Vec<Color> = state.def_of(source_id)
+                    .and_then(|d| d.mana_abilities().get(ability_index).map(|ma| ma.produces.clone()))
+                    .unwrap_or_default();
+                let color_choice = if produces.len() > 1 {
+                    state.with_strategy(who, |s, st| s.choose_mana_color(st, who, source_id, &produces))
+                } else {
+                    None
+                };
+                let act = ManaActivation { source_id, ability_index, color_choice };
                 execute_mana_activation(state, t, who, &act);
             }
         }
@@ -4630,6 +4657,9 @@ pub fn run_game(scenario: Scenario, rng: &mut impl Rng) -> SimState {
                 });
                 state.set_card_zone(id, Zone::Hand { known: false });
             }
+            // Each name was taken from nearest the top, which leaves the remaining
+            // copies deeper than chance: reshuffle so the library is uniform again.
+            state.shuffle_library(who);
             state.player_mut(who).draws_this_turn = 0;
             continue;
         }
@@ -4715,14 +4745,13 @@ pub fn run_game(scenario: Scenario, rng: &mut impl Rng) -> SimState {
 /// - Permanents (creatures, artifacts, planeswalkers, enchantments) are always castable.
 /// - Spells need a target (including stack targets), abilities, or effects in `build_spell_effect`.
 fn card_has_implementation(def: &CardDef) -> bool {
-    if def.is_land() { return true; }
-    if !def.abilities().is_empty() { return true; }
-    if !def.target_spec().is_none() { return true; }
     match &def.kind {
-        CardKind::Creature(_) | CardKind::Artifact(_)
-        | CardKind::Planeswalker(_) | CardKind::Enchantment(_) => true,
-        CardKind::Instant(s) | CardKind::Sorcery(s) => s.modes.is_some() || def.mode_count().is_some(),
-        CardKind::Land(_) => true,
+        // A spell is castable only with a resolution body; its hand abilities (Edge of
+        // Autumn's cycling) say nothing about the cast.
+        CardKind::Instant(s) | CardKind::Sorcery(s) => {
+            s.modes.is_some() || def.mode_count().is_some() || !def.target_spec().is_none()
+        }
+        _ => true,
     }
 }
 
