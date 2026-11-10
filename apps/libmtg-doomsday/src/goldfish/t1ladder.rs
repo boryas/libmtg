@@ -76,7 +76,9 @@ pub fn t1_deals(deck: &[(String, i32, String)], deals: usize, on_play: bool, see
                 let mut best = [0.0; 8];
                 // Larger keeps first: a keep's value bounds every keep inside it, so a
                 // zero at n ends the enumeration.
-                if cutoff <= 1 {
+                // `KEEP_TABLE_PROB=1`: the opening-hand-looks evaluator at turn 1 too (the
+                // oracle also casts drawn cantrips; see `prob`).
+                if cutoff <= 1 && std::env::var_os("KEEP_TABLE_PROB").is_none() {
                     let mut o = Oracle::new(catalog, &hands[i].0, &hands[i].1);
                     for n in (3..=7).rev() {
                         if n < 7 && best[n + 1] == 0.0 {
