@@ -1938,6 +1938,27 @@ impl SimState {
     /// (hand / library / graveyard / exile) without game semantics — no events, no
     /// triggers. A library destination is the bottom. Battlefield and stack are refused:
     /// they need materialization or the cast pipeline.
+    /// State-construction companion to [`rezone`] for the battlefield: the card arrives as
+    /// a permanent (materialized from the catalog, `tapped` as given) with no ETB
+    /// semantics — no events, no triggers, no CE recompute.
+    pub fn rezone_onto_battlefield(&mut self, id: ObjId, tapped: bool) {
+        self.set_card_zone(id, Zone::Battlefield);
+        let def = self.objects.get(&id).and_then(|o| self.catalog.get(&o.catalog_key)).cloned();
+        if let Some(obj) = self.objects.get_mut(&id) {
+            obj.materialized = def;
+            if let Some(bf) = obj.bf_mut() {
+                bf.tapped = tapped;
+            }
+        }
+    }
+
+    /// Set a permanent's tapped flag directly (state construction, no events).
+    pub fn set_tapped(&mut self, id: ObjId, tapped: bool) {
+        if let Some(bf) = self.objects.get_mut(&id).and_then(|o| o.bf_mut()) {
+            bf.tapped = tapped;
+        }
+    }
+
     pub fn rezone(&mut self, id: ObjId, zone: Zone) {
         assert!(
             !matches!(zone, Zone::Battlefield | Zone::Stack),

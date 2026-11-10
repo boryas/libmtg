@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use libmtg_engine::{CardDef, Color, DigShape, ObjId, PlayerId, PlayerState, SimState, Zone};
 
+use super::plan;
 use super::recipe::{self, CardRole, Spent};
 
 /// Enumeration class of a card (index into [`Oracle::names`]); see [`Oracle::classify`].
@@ -95,6 +96,9 @@ pub struct Oracle {
     top: Vec<ObjId>,
     tapped_lands: Vec<ObjId>,
     tutor_in_deck: bool,
+    /// The opening hand's looks; under `ORACLE_NODRAWN` the only ones ever cast.
+    original_looks: Vec<ObjId>,
+    nodrawn: bool,
     /// Position cache: hand classes, spent, top classes, tapped lands, library counts → value.
     memo: HashMap<Vec<u8>, f64>,
     /// Solver cache: hand classes + spent → casts this turn. The solver reads the library
@@ -149,6 +153,8 @@ impl Oracle {
             top: Vec::new(),
             tapped_lands: Vec::new(),
             tutor_in_deck: false,
+            original_looks: Vec::new(),
+            nodrawn: std::env::var_os("ORACLE_NODRAWN").is_some(),
             memo: HashMap::new(),
             det_memo: HashMap::new(),
             rel_memo: HashMap::new(),
@@ -164,6 +170,7 @@ impl Oracle {
             o.lib[class as usize].push(id);
         }
         o.tutor_in_deck = o.facts.iter().any(|f| f.tutor);
+        o.original_looks = hand_ids.iter().copied().filter(|&id| o.facts(id).look()).collect();
         if std::env::var_os("ORACLE_SHOW").is_some() {
             let mut blanks: Vec<&str> = o.lib[BLANK as usize].iter().map(|&id| o.name(id)).collect();
             blanks.sort_unstable();
@@ -248,6 +255,12 @@ impl Oracle {
     /// keep per class multiset. A blank over a non-blank is only ever worth keeping as
     /// Brainstorm put-back fodder, which this does not try.
     pub fn best_keep(&mut self, n: usize, on_play: bool) -> f64 {
+        // A guaranteed seven is guaranteed at every size that holds the plan's cards.
+        if let Some(p) = plan::plan(&self.state, self.who, 1) {
+            if p.hand_cards(&self.state, self.who).len() <= n {
+                return 1.0;
+            }
+        }
         let relevant: Vec<ObjId> = self.hand.iter().copied().filter(|&id| self.class(id) != BLANK).collect();
         let blanks: Vec<ObjId> = self.hand.iter().copied().filter(|&id| self.class(id) == BLANK).collect();
         let k = n.min(relevant.len());
@@ -384,7 +397,7 @@ impl Oracle {
         // whole-deck check). Brainstorm's put-back is replicable by the free draw's extra
         // card, so it does not count.
         if self.top.is_empty() && !self.tutor_in_deck && !self.hand.iter().any(|&id| self.facts(id).arranges_top()) {
-            if let Some(id) = self.hand.iter().copied().find(|&id| self.facts(id).free_cycle && !self.facts(id).sac_cycle) {
+            if let Some(id) = self.hand.iter().copied().find(|&id| self.facts(id).free_cycle && !self.facts(id).sac_cycle && (!self.nodrawn || self.original_looks.contains(&id))) {
                 self.to_graveyard(id);
                 let v = self.expect_draw(spent);
                 self.to_hand(id);
@@ -396,7 +409,7 @@ impl Oracle {
         let mut seen: Vec<Class> = Vec::new();
         for id in self.hand.clone() {
             let c = self.class(id);
-            if c == BLANK || seen.contains(&c) {
+            if c == BLANK || seen.contains(&c) || (self.nodrawn && !self.original_looks.contains(&id)) {
                 continue;
             }
             seen.push(c);

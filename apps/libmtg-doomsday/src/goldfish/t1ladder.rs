@@ -1,11 +1,13 @@
-//! Turn-1 keep table under the exact oracle: for sampled seven-card deals, the best
-//! n-card keep's P(cast turn 1) for every n, and the London-mulligan induction over it.
+//! Keep table by cutoff turn: for sampled seven-card deals, the best n-card keep's
+//! P(cast by the cutoff) for every n, and the London-mulligan induction over it. Turn 1
+//! is the exact oracle; later cutoffs the opening-hand-looks evaluator (`prob`).
 
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 
 use super::oracle::Oracle;
+use super::prob::Prob;
 
 /// One sampled seven with `best[n]` = the best `n`-card keep's P(cast turn 1), n = 3..=7.
 pub struct T1Deal {
@@ -34,7 +36,10 @@ impl T1Deal {
 }
 
 /// Sample `deals` sevens from `deck` and evaluate every keep size, over all cores.
-pub fn t1_deals(deck: &[(String, i32, String)], deals: usize, on_play: bool, seed: u64, mut report: impl FnMut(&T1Deal)) -> Vec<T1Deal> {
+/// `skip_below[n]`: a keep at `n` cards is not evaluated when the seven's own value
+/// is at most this — it cannot beat mulliganing. Exact when the thresholds are at or
+/// below the induction's V(n−1) (the guaranteed-only ladder's V is such a bound).
+pub fn t1_deals(deck: &[(String, i32, String)], deals: usize, on_play: bool, seed: u64, cutoff: u32, skip_below: [f64; 8], threads: usize, mut report: impl FnMut(&T1Deal)) -> Vec<T1Deal> {
     let mut pool: Vec<String> = Vec::new();
     for (name, qty, board) in deck {
         if board == "main" {
@@ -52,7 +57,7 @@ pub fn t1_deals(deck: &[(String, i32, String)], deals: usize, on_play: bool, see
         })
         .collect();
     let catalog = libmtg_engine::build_catalog();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = if threads == 0 { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { threads };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let (tx, rx) = std::sync::mpsc::channel::<(usize, T1Deal)>();
     let mut out: Vec<Option<T1Deal>> = (0..deals).map(|_| None).collect();
@@ -68,15 +73,30 @@ pub fn t1_deals(deck: &[(String, i32, String)], deals: usize, on_play: bool, see
                     break;
                 }
                 let t = std::time::Instant::now();
-                let mut o = Oracle::new(catalog, &hands[i].0, &hands[i].1);
                 let mut best = [0.0; 8];
                 // Larger keeps first: a keep's value bounds every keep inside it, so a
                 // zero at n ends the enumeration.
-                for n in (3..=7).rev() {
-                    if n < 7 && best[n + 1] == 0.0 {
-                        break;
+                if cutoff <= 1 {
+                    let mut o = Oracle::new(catalog, &hands[i].0, &hands[i].1);
+                    for n in (3..=7).rev() {
+                        if n < 7 && best[n + 1] == 0.0 {
+                            break;
+                        }
+                        best[n] = o.best_keep(n, on_play);
                     }
-                    best[n] = o.best_keep(n, on_play);
+                } else {
+                    let mut p = Prob::new(catalog, &hands[i].0, &hands[i].1, cutoff);
+                    best[7] = p.best_keep(7, on_play);
+                    // The forced keep always counts; a smaller keep only when the seven's
+                    // value (a bound on it) could beat mulliganing.
+                    if best[7] > 0.0 {
+                        best[3] = p.best_keep(3, on_play);
+                        for n in 4..=6 {
+                            if best[7] > skip_below[n - 1] {
+                                best[n] = p.best_keep(n, on_play);
+                            }
+                        }
+                    }
                 }
                 let d = T1Deal { hand: hands[i].0.clone(), best, secs: t.elapsed().as_secs_f64() };
                 tx.send((i, d)).expect("collector alive");

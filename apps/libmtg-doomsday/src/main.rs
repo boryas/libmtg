@@ -248,18 +248,30 @@ struct Args {
     /// `--play`/`--draw`.
     #[arg(long)]
     oracle_hands: Option<String>,
-    /// Turn-1 keep table under the exact oracle over `--deals` sevens: prints one line per
-    /// deal (best keep's P(cast T1) at 3..7 cards, seconds, hand) and then the London
-    /// induction over them. Honors `--play`/`--draw` and `--seed`.
-    #[arg(long)]
-    t1_ladder: bool,
+    /// Keep table by `--cutoff` over `--deals` sevens: prints one line per deal (best
+    /// keep's P(cast by the cutoff) at 3..7 cards, seconds, hand) and then the London
+    /// induction over them. Turn 1 is the exact oracle, later turns the opening-hand-looks
+    /// evaluator. Honors `--play`/`--draw` and `--seed`.
+    #[arg(long, alias = "t1-ladder")]
+    keep_table: bool,
     /// Tabulate the induction from a `--t1-ladder` output file instead of evaluating.
     #[arg(long)]
     t1_from: Option<String>,
+    /// With `--keep-table` past turn 1: V(3),V(4),V(5),V(6) of the guaranteed-only ladder
+    /// (percent), below which a smaller keep is not evaluated (see `t1_deals`).
+    #[arg(long, value_delimiter = ',')]
+    skip_below: Vec<f64>,
+    /// Worker threads for `--keep-table` (0 = all cores).
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
     /// Print the deterministic plan (by `--cutoff`) for each hand in FILE (one per line,
     /// `|`-separated).
     #[arg(long)]
     plan_hands: Option<String>,
+    /// P(cast by `--cutoff`) for each hand in FILE under the opening hand's own looks
+    /// (`goldfish::prob`): `p<TAB>nodes (secs)<TAB>hand`. Honors `--play`/`--draw`.
+    #[arg(long)]
+    prob_hands: Option<String>,
     /// Turn off the pilot's desperation plays (cycling Edge of Autumn on the cutoff turn)
     /// to measure what they are worth. Applies to the ASAP run and `--sim-hands`.
     #[arg(long)]
@@ -523,21 +535,37 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if args.t1_ladder || args.t1_from.is_some() {
+    if args.keep_table || args.t1_from.is_some() {
         use libmtg_doomsday::goldfish::t1ladder::{t1_deals, t1_ladder, T1Deal};
         let deals = match &args.t1_from {
             Some(path) => std::fs::read_to_string(path).expect("read --t1-from file").lines().filter_map(T1Deal::parse).collect(),
             None => {
                 let on_play = !args.draw;
-                eprintln!("Turn-1 keep table: {} deals on the {} (seed {})…", args.deals, if on_play { "play" } else { "draw" }, args.seed);
+                eprintln!("Keep table by T{}: {} deals on the {} (seed {})…", args.cutoff, args.deals, if on_play { "play" } else { "draw" }, args.seed);
                 use std::io::Write;
-                t1_deals(&deck, args.deals as usize, on_play, args.seed, |d| {
+                let mut skip = [0.0f64; 8];
+                for (i, v) in args.skip_below.iter().enumerate().take(4) {
+                    skip[3 + i] = v / 100.0;
+                }
+                t1_deals(&deck, args.deals as usize, on_play, args.seed, args.cutoff, skip, args.threads, |d| {
                     println!("{}", d.line());
                     std::io::stdout().flush().ok();
                 })
             }
         };
         print!("{}", t1_ladder(&deals).render());
+        return ExitCode::SUCCESS;
+    }
+
+    if let Some(path) = &args.prob_hands {
+        let text = std::fs::read_to_string(path).expect("read --prob-hands file");
+        let on_play = !args.draw;
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let hand: Vec<String> = line.split('|').map(|s| s.trim().to_string()).collect();
+            let t = std::time::Instant::now();
+            let (p, nodes, checks) = libmtg_doomsday::goldfish::prob::p_cast_by(&deck, &hand, args.cutoff, on_play);
+            println!("{p:.6}\t{nodes} nodes, {checks} plans ({:.2}s)\t{line}", t.elapsed().as_secs_f64());
+        }
         return ExitCode::SUCCESS;
     }
 
