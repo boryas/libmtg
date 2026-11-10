@@ -661,12 +661,16 @@ impl<'f, 'a> Search<'f, 'a> {
                 if !self.land_drop_free(pt) || (info.fetch && self.no_fetch.contains(&pt)) {
                     continue;
                 }
+                let fetch_colors = if info.fetch { self.fetch_can_add(id, c) } else { None };
+                if info.fetch && fetch_colors.is_none() {
+                    continue;
+                }
                 let ok = self.attempt(open, |s, _| {
                     s.used.push(id);
                     s.land_drops.push(pt);
                     s.steps.push((pt, Step::PlayLand(id)));
                     if info.fetch {
-                        let cs = s.fetch_can_add(id, c).expect("colour reachable");
+                        let cs = fetch_colors.expect("checked");
                         s.fetch_colors.push((id, cs));
                         s.steps.push((pt, Step::CrackFetch { fetch: id, colors: cs }));
                         s.added.push((Land::Fetched(id), pt, false));
@@ -690,9 +694,9 @@ impl<'f, 'a> Search<'f, 'a> {
                 if self.no_fetch.contains(&ct) {
                     continue;
                 }
+                let Some(cs) = self.fetch_can_add(id, c) else { continue };
                 let ok = self.attempt(open, |s, _| {
                     s.used.push(id);
-                    let cs = s.fetch_can_add(id, c).expect("colour reachable");
                     s.fetch_colors.push((id, cs));
                     s.steps.push((ct, Step::CrackFetch { fetch: id, colors: cs }));
                     s.added.push((Land::Fetched(id), ct, false));
