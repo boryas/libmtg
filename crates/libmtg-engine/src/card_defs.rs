@@ -481,14 +481,23 @@ fn snow_basic(name: &str, land_types: LandTypes, mana: &str) -> CardDef {
 /// Dual land that always enters tapped (surveil lands, etc.).
 /// MKM-style surveil dual: always enters tapped, triggers surveil 1 on ETB.
 fn surveil_dual(name: &'static str, land_types: LandTypes, c1: &str, c2: &str) -> CardDef {
-    use crate::ir::ability::{Ability, AbilityKind, EventPattern, ReplacementBody};
-    use crate::ir::action::Action;
+    use crate::ir::ability::{Ability, AbilityKind, EventPattern, ReplacementBody, TriggerSpec};
+    use crate::ir::action::{Action, Who};
     use crate::ir::context::Ctx;
     use crate::ir::expr::{Expr, Filter, ZoneKindSel};
 
-    let trigger = etb_self_trigger(name, TargetSpec::None, move |_, controller| {
-        eff_surveil(controller, 1)
-    });
+    let surveil = Ability {
+        kind: AbilityKind::Triggered {
+            spec: TriggerSpec::When {
+                pattern: EventPattern::EntersZone { obj_filter: ir_self(), zone_kind: ZoneKindSel::Battlefield },
+                condition: None,
+            },
+            target_spec: TargetSpec::None,
+            body: Action::Surveil { who: Who::You, n: Expr::Num(1) },
+            active_zone: ZoneKindSel::Battlefield,
+        },
+        text: Some("When ~ enters, surveil 1."),
+    };
     let self_etb = Filter(Expr::Eq(
         Box::new(Expr::Ctx(Ctx::It)),
         Box::new(Expr::Ctx(Ctx::Source)),
@@ -521,12 +530,12 @@ fn surveil_dual(name: &'static str, land_types: LandTypes, c1: &str, c2: &str) -
             ..Default::default()
         }),
         vec![], None, vec![], CardLayout::Normal, None,
-        vec![trigger],
+        vec![],
         vec![],
         vec![],
         vec![],
     );
-    card.abilities = vec![enters_tapped];
+    card.abilities = vec![enters_tapped, surveil];
     card
 }
 

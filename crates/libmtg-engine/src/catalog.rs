@@ -1206,6 +1206,21 @@ impl CardDef {
         })
     }
 
+    /// `n` of a "when this enters, surveil `n`" trigger (the surveil lands).
+    pub fn etb_surveil(&self) -> Option<u32> {
+        use crate::ir::ability::{AbilityKind, EventPattern, TriggerSpec};
+        use crate::ir::action::Action;
+        use crate::ir::expr::{Expr, ZoneKindSel};
+        self.abilities.iter().find_map(|a| match &a.kind {
+            AbilityKind::Triggered {
+                spec: TriggerSpec::When { pattern: EventPattern::EntersZone { zone_kind: ZoneKindSel::Battlefield, .. }, condition: None },
+                body: Action::Surveil { n: Expr::Num(n), .. },
+                ..
+            } => Some(*n as u32),
+            _ => None,
+        })
+    }
+
     /// The library-search `Filter` of a "search your library, put the found card
     /// on TOP" tutor (Personal/Vampiric/Mystical Tutor), read from the single-mode
     /// `OnResolve` IR — `None` for anything else. Lets a planner ask "can this card
@@ -1518,39 +1533,6 @@ impl CardDef {
 }
 
 // ── ETB replacement / trigger helpers ────────────────────────────────────────
-
-/// Build a `TriggerDef` for simple self-ETB triggers.
-///
-/// Fires when this permanent enters the battlefield under its controller's control.
-/// Pushes a `TriggerContext` with the given `source_name`, `target_spec`, and effect.
-/// Always-active: the event match (`id == source_id`) is the guard.
-///
-/// Cards with combined ETB+other triggers (e.g. Orcish Bowmasters) or effects that read state
-/// at trigger-push time keep their trigger inline.
-pub(crate) fn etb_self_trigger<F>(
-    source_name: &'static str,
-    target_spec: TargetSpec,
-    make_effect: F,
-) -> TriggerDef
-where
-    F: Fn(ObjId, PlayerId) -> Effect + Send + Sync + 'static,
-{
-    TriggerDef {
-        check: std::sync::Arc::new(move |event, source_id, controller, _state, pending| {
-            if let GameEvent::ZoneChange { id, to: ZoneId::Battlefield, controller: ctlr, .. } = event {
-                if *id == source_id && *ctlr == controller {
-                    pending.push(TriggerContext {
-                        source_name: source_name.into(),
-                        controller,
-                        target_spec: target_spec.clone(),
-                        effect: make_effect(source_id, controller),
-                    });
-                }
-            }
-        }),
-        active_when: tp_on_battlefield(),
-    }
-}
 
 // ── Card type enum ─────────────────────────────────────────────────────────────
 
