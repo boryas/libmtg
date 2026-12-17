@@ -377,7 +377,8 @@ mod dig_web {
         target: f64,
         #[serde(default)]
         p: f64,
-        /// What a dealt hand lacks: `dd`, `mana`, `land`, `protection`, or anything.
+        /// The hand to deal: `random` (any seven), `cantrips` (three or more looks), or a
+        /// seven one card short, of `dd`, `mana`, `land`, `protection`, or anything.
         #[serde(default)]
         missing: String,
         /// A dealt hand has something to look with.
@@ -445,6 +446,7 @@ mod dig_web {
             "outs": q.outs(),
             "playable": q.playable(),
             "secured": q.secured(),
+            "surveil_land": q.surveil_land(),
             "lines": q.lines(),
         })))
     }
@@ -464,6 +466,15 @@ mod dig_web {
         }))
     }
 
+    /// The line's probability split by stage, by out found and by choice made.
+    #[wasm_bindgen]
+    pub fn dig_explain_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| {
+            let singles: Vec<String> = q.outs().into_iter().map(|(n, _)| n).filter(|n| !ask.ignore.contains(n)).collect();
+            json!(q.scorer(&ask.ignore).explain(&ask.line, &singles))
+        }))
+    }
+
     /// Per step of the line, what stops it, or null.
     #[wasm_bindgen]
     pub fn dig_check_web(ask: &str) -> String {
@@ -479,20 +490,26 @@ mod dig_web {
         }))
     }
 
-    /// A random seven one card short of the goal.
+    /// A random seven of the kind asked for.
     #[wasm_bindgen]
     pub fn dig_deal_web(ask: &str) -> String {
         answer(ask, |ask| {
             let deck = main_deck(&ask.deck);
             for _ in 0..1500 {
                 let Some(hand) = deal_opening_hands(&deck, 1).pop().filter(|h| h.len() == 7) else { break };
+                if ask.missing == "random" {
+                    return Ok(json!({ "hand": hand }));
+                }
                 let dealt = Ask { deck: ask.deck.clone(), hand: hand.clone(), line: vec![], ignore: vec![], missing: String::new(), ..*ask };
                 let short = with_question(&dealt, |q| {
-                    let playable = q.playable();
-                    if ask.look && !playable.iter().any(|(n, k)| matches!(*k, "cast" | "cycle") && q.catalog[n].cards_seen_on_resolve() + u32::from(*k == "cycle") > 0) {
+                    let looks = q.playable().iter().filter(|(n, k)| matches!(*k, "cast" | "cycle") && q.catalog[n].cards_seen_on_resolve() + u32::from(*k == "cycle") > 0).count();
+                    if q.guaranteed().is_some() {
                         return None;
                     }
-                    if q.guaranteed().is_some() {
+                    if ask.missing == "cantrips" {
+                        return (looks >= 3).then_some("cantrips");
+                    }
+                    if ask.look && looks == 0 {
                         return None;
                     }
                     let outs = q.outs();

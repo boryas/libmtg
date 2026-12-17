@@ -28,6 +28,7 @@ struct Facts {
     blue: bool,
     any_mana: bool,
     enters_tapped: bool,
+    etb_surveil: u32,
     fetch: bool,
     free_cycle: bool,
     sac_cycle: bool,
@@ -48,6 +49,7 @@ impl Facts {
             blue: if fetch { recipe::fetch_reaches_color(state, who, def, Color::Blue) } else { recipe::produces_color(def, Color::Blue) },
             any_mana: !def.mana_abilities().is_empty() || fetch,
             enters_tapped: def.enters_tapped(),
+            etb_surveil: def.etb_surveil().unwrap_or(0),
             fetch,
             free_cycle: def.has_free_cycling_draw(),
             sac_cycle: def.cycling_sacrifice_filter().is_some(),
@@ -126,6 +128,11 @@ pub struct Prob {
     /// choice is maximized over.
     line: Option<Vec<dig::Step>>,
     at: usize,
+    /// Set while a line is being explained (see [`dig::Tally`]).
+    tally: Option<dig::Tally>,
+    /// The probability of the path from the position being tallied to here.
+    weight: f64,
+    opening: Vec<ObjId>,
 }
 
 impl Prob {
@@ -183,6 +190,9 @@ impl Prob {
             stripped: false,
             line: None,
             at: 0,
+            tally: None,
+            weight: 1.0,
+            opening: hand_ids.clone(),
         };
         for &id in hand_ids.iter().chain(lib_ids.iter()) {
             let c = p.classify(id);
@@ -527,6 +537,9 @@ impl Prob {
         let t = clock();
         let key = hash(&self.key());
         self.key_ns += nanos(t);
+        if self.tally.is_some() {
+            return self.value_tallied(key);
+        }
         if let Some(&v) = self.memo.get(&key) {
             return v;
         }
@@ -834,7 +847,10 @@ impl Prob {
         for &(g, count) in &groups {
             let id = self.pop_group(g, &groups);
             self.to_hand(id);
+            let weight = self.weight;
+            self.weight *= count as f64 / total;
             let v = self.value();
+            self.weight = weight;
             self.undraw(id);
             acc += count as f64 / total * v;
         }
@@ -878,6 +894,13 @@ impl Prob {
     /// Edge of Autumn: sacrifice a land in play (tapping it for mana first when it is
     /// untapped), or play one and sacrifice it.
     fn edge_value(&mut self, edge: ObjId) -> f64 {
+        let choice = self.choose();
+        let v = self.edge_best(edge);
+        self.chosen(choice);
+        v
+    }
+
+    fn edge_best(&mut self, edge: ObjId) -> f64 {
         let mut best = 0.0f64;
         let mut seen: Vec<(Class, bool)> = Vec::new();
         for land in self.lands_in_play() {
@@ -909,7 +932,10 @@ impl Prob {
                 }
                 self.state.rezone(land, Zone::Graveyard);
                 self.to_graveyard(edge);
-                best = best.max(self.expect_draw());
+                self.option();
+                let v = self.expect_draw();
+                self.option_valued(v, None);
+                best = best.max(v);
                 self.to_hand(edge);
                 self.state.rezone_onto_battlefield(land, was_tapped || color.is_some());
                 if !was_tapped {
@@ -944,7 +970,10 @@ impl Prob {
                     }
                     self.state.rezone(id, Zone::Graveyard);
                     self.to_graveyard(edge);
-                    best = best.max(self.expect_draw());
+                    self.option();
+                    let v = self.expect_draw();
+                    self.option_valued(v, None);
+                    best = best.max(v);
                     self.to_hand(edge);
                     self.state.rezone_onto_battlefield(id, false);
                     self.unplay_land(id);
@@ -1143,27 +1172,33 @@ impl Prob {
 
     fn cantrip_value(&mut self, card: ObjId, f: &Facts, shape: DigShape) -> f64 {
         let mut best = 0.0f64;
+        let choice = self.choose();
         for pays in self.payments(&f.mana_cost) {
             // A payment that shuffles must come before the cast (the cantrip's own
             // sight is over the shuffled library).
+            self.option();
             let v = self.with_payment(&pays, |p| {
                 p.to_graveyard(card);
                 let v = p.resolve(shape);
                 p.to_hand(card);
                 v
             });
+            self.option_valued(v, None);
             best = best.max(v);
             if best >= 1.0 {
                 break;
             }
         }
+        self.chosen(choice);
         best
     }
 
     fn tutor_value(&mut self, card: ObjId, f: &Facts) -> f64 {
         let Some(dd_class) = self.names.iter().position(|n| n == DOOMSDAY) else { return 0.0 };
         let mut best = 0.0f64;
+        let choice = self.choose();
         for pays in self.payments(&f.mana_cost) {
+            self.option();
             let v = self.with_payment(&pays, |p| {
                 let Some(dd) = p.lib[dd_class].pop() else { return 0.0 };
                 p.to_graveyard(card);
@@ -1174,11 +1209,13 @@ impl Prob {
                 p.lib[dd_class].push(dd);
                 v
             });
+            self.option_valued(v, None);
             best = best.max(v);
             if best >= 1.0 {
                 break;
             }
         }
+        self.chosen(choice);
         best
     }
 
@@ -1196,7 +1233,10 @@ impl Prob {
                 for &g in &window {
                     ids.push(self.pop_group(g, &groups));
                 }
+                let weight = self.weight;
+                self.weight *= p;
                 let r = f(self, &ids);
+                self.weight = weight;
                 for &id in ids[from_top.len()..].iter().rev() {
                     self.push_class(id);
                 }
@@ -1224,13 +1264,17 @@ impl Prob {
             DigShape::LookMayShuffleDraw { look } => {
                 self.with_seen(look as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
+                    let choice = o.choose();
                     for i in 0..seen.len() {
                         let others: Vec<ObjId> = seen.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, &id)| id).collect();
                         let orders: Vec<Vec<ObjId>> = if o.no_more_draws() { vec![Vec::new()] } else if others.len() == 2 && o.class(others[0]) != o.class(others[1]) { vec![others.clone(), vec![others[1], others[0]]] } else { vec![others] };
                         for order in orders {
                             o.to_hand(seen[i]);
                             let saved = std::mem::replace(&mut o.top, order);
-                            best = best.max(o.value());
+                            o.option();
+                            let v = o.value();
+                            o.option_valued(v, Some("took one of the cards it looked at"));
+                            best = best.max(v);
                             o.top = saved;
                             o.to_library(seen[i]);
                         }
@@ -1239,7 +1283,11 @@ impl Prob {
                         o.push_class(id);
                     }
                     let saved = std::mem::take(&mut o.top);
-                    best = best.max(o.expect_draw());
+                    o.option();
+                    let v = o.expect_draw();
+                    o.option_valued(v, Some("shuffled and drew"));
+                    best = best.max(v);
+                    o.chosen(choice);
                     o.top = saved;
                     for &id in seen {
                         o.remove_from_lib(id);
@@ -1250,16 +1298,24 @@ impl Prob {
             DigShape::SurveilDraw { n } | DigShape::ScryDraw { n } => {
                 self.with_seen(n as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
+                    let choice = o.choose();
                     for i in 0..seen.len() {
                         o.to_hand(seen[i]);
                         let others: Vec<ObjId> = seen.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, &id)| id).collect();
                         let saved = std::mem::replace(&mut o.top, others);
-                        best = best.max(o.value());
+                        o.option();
+                        let v = o.value();
+                        o.option_valued(v, Some("drew a card it looked at"));
+                        best = best.max(v);
                         o.top = saved;
                         o.to_library(seen[i]);
                     }
                     let saved = std::mem::take(&mut o.top);
-                    best = best.max(o.expect_draw());
+                    o.option();
+                    let v = o.expect_draw();
+                    o.option_valued(v, Some("moved what it saw away and drew the next card"));
+                    best = best.max(v);
+                    o.chosen(choice);
                     o.top = saved;
                     best
                 }, &mut |p, v| acc += p * v);
@@ -1267,15 +1323,20 @@ impl Prob {
             DigShape::DigTake { n, take } => {
                 self.with_seen(n as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
+                    let choice = o.choose();
                     for keep in subsets(seen.len(), (take as usize).min(seen.len())) {
                         for &i in &keep {
                             o.to_hand(seen[i]);
                         }
-                        best = best.max(o.value());
+                        o.option();
+                        let v = o.value();
+                        o.option_valued(v, None);
+                        best = best.max(v);
                         for &i in &keep {
                             o.to_library(seen[i]);
                         }
                     }
+                    o.chosen(choice);
                     best
                 }, &mut |p, v| acc += p * v);
             }
@@ -1287,13 +1348,23 @@ impl Prob {
     /// enumerated by class, and the order of the put-backs (a later draw returns the
     /// top one first).
     fn put_back_best(&mut self, k: usize) -> f64 {
+        let choice = self.choose();
+        let v = self.put_back_options(k);
+        self.chosen(choice);
+        v
+    }
+
+    fn put_back_options(&mut self, k: usize) -> f64 {
         let hand: Vec<ObjId> = self.hand.iter().copied().filter(|id| !self.reserved.contains(id)).collect();
         let last = self.no_more_draws();
         let junk: Vec<ObjId> = hand.iter().copied().filter(|&id| self.class(id) == BLANK).collect();
         let rest: Vec<ObjId> = hand.iter().copied().filter(|&id| self.class(id) != BLANK).collect();
         if junk.len() >= k {
             let back: Vec<ObjId> = junk[..k].to_vec();
-            return self.with_put_back(&back);
+            self.option();
+            let v = self.with_put_back(&back);
+            self.option_valued(v, None);
+            return v;
         }
         let need = k - junk.len();
         let mut tried: Vec<Vec<Class>> = Vec::new();
@@ -1322,7 +1393,10 @@ impl Prob {
                 orders.push(c);
             }
             for back in orders {
-                best = best.max(self.with_put_back(&back));
+                self.option();
+                let v = self.with_put_back(&back);
+                self.option_valued(v, None);
+                best = best.max(v);
                 if best >= 1.0 {
                     return best;
                 }

@@ -54,9 +54,14 @@
     .add { font-size: 0.82rem; padding: 0.15rem 0.5rem; border-style: dashed; background: none; }
     .outs label { display: inline-flex; gap: 0.35rem; align-items: center; background: var(--well); border-radius: 5px; padding: 0.2rem 0.55rem; }
     table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
+    th { text-align: left; font-weight: 600; color: var(--soft); padding: 0.3rem 0.5rem 0.3rem 0; }
+    th:not(:first-child) { text-align: right; }
+    .why { margin-top: 0.8rem; border-top: 1px solid var(--rule); padding-top: 0.6rem; }
+    .why table { margin: 0.5rem 0 0.8rem; max-width: 34rem; }
+    .why td.p { text-align: right; width: 6rem; }
     td { padding: 0.3rem 0.5rem 0.3rem 0; border-top: 1px solid var(--rule); vertical-align: top; }
     td.p { font-variant-numeric: tabular-nums; width: 4rem; }
-    td:last-child { text-align: right; }
+    #others td:last-child { text-align: right; }
     .err { color: #f0b090; }
     details summary { cursor: pointer; color: var(--soft); }
     details p, details li { max-width: 68ch; margin: 0.4rem 0; color: var(--soft); }
@@ -66,7 +71,7 @@
 </head>
 <body>
   <h1>Keep or dig</h1>
-  <p class="lede">Your seven is one card short. Is it better to dig for that card, or to mulligan to a hand that already has everything?</p>
+  <p class="lede">Your seven is not there yet. Is it better to dig for what it needs, or to mulligan to a hand that already has everything?</p>
 
   <div class="panel row goal">
     <span class="row">Doomsday by <span class="seg" id="turn"><button data-v="1">turn 1</button><button data-v="2">turn 2</button></span></span>
@@ -88,11 +93,12 @@
       <div class="panel">
         <h2>Hand</h2>
         <div class="row">
-          <button class="main" id="deal">Deal a near miss</button>
-          <label class="row">missing <select id="missing">
-            <option value="any">anything</option><option value="dd">Doomsday</option><option value="mana">fast mana</option><option value="land">a land</option><option value="protection">protection</option>
-          </select></label>
-          <label class="row"><input type="checkbox" id="look" checked> with a cantrip or cycler</label>
+          <button class="main" id="deal">Deal</button>
+          <select id="missing" aria-label="Kind of hand to deal">
+            <option value="any">a hand one card short</option><option value="dd">a hand missing Doomsday</option><option value="mana">a hand missing fast mana</option><option value="land">a hand missing a land</option><option value="protection">a hand missing protection</option>
+            <option value="cantrips">a hand with three or more cantrips</option><option value="random">any seven cards</option>
+          </select>
+          <label class="row" id="lookbox"><input type="checkbox" id="look" checked> with a cantrip or cycler</label>
         </div>
         <div class="hand" id="hand"></div>
         <details id="pickbox"><summary>Enter your own hand</summary>
@@ -116,6 +122,7 @@
       <details class="panel">
         <summary>How this is counted</summary>
         <ul>
+          <li>Under each result, “How this number adds up” splits the line’s number by the step that completed the hand, the cards drawn and the choices made.</li>
           <li>The dig number is exact probability, not simulation. Every set of cards a look can show you is weighted by how often it comes up, and you make the best choice each time: which card to take, whether to shuffle, what to put back.</li>
           <li>A hit means Doomsday really can be cast by your turn limit with the lands, colours and mana left after digging. That includes hits that take two cards.</li>
           <li>Lands, Petals and rituals you draw are used to cast Doomsday. Cantrips you draw are not cast, so the dig number is slightly low.</li>
@@ -171,6 +178,7 @@
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const pct = (p) => (100 * p).toFixed(1) + '%';
+    const share = (p) => p > 0 && p < 0.0005 ? 'under 0.1%' : pct(p);
     const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, plain: false };
     try { Object.assign(S, JSON.parse(localStorage.getItem('keep-or-dig') || '{}')); } catch { /* a private window */ }
     const save = () => { try { localStorage.setItem('keep-or-dig', JSON.stringify(S)); } catch { /* a private window */ } };
@@ -186,14 +194,15 @@
     const pool = Array.from({ length: Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) }, () => new Helper());
 
     let D = null;      // the deck's answer: odds, cards, unknown
-    let H = null;      // the hand's answer: outs, playable, lines, guaranteed
+    let H = null;      // the hand's answer: outs, playable, lines, guaranteed, surveil_land
     let turns = [[], []];
     let edited = false;
     let ignore = new Set();
     let now = null;    // the shown line's score: { p, at_least } or { busy }
     let needed = null;
+    let why = null;    // the shown line's breakdown
     let found = [];    // scored lines, best first
-    let left = 0;
+    let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
 
     const ask = (more) => ({ deck: S.deck, hand: S.hand, turn: S.turn, protect: S.protect, draw: !!S.draw, ignore: [...ignore], ...more });
@@ -215,7 +224,7 @@
     async function loadHand() {
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
-      H = null; now = null; needed = null; found = []; edited = false; turns = [[], []];
+      H = null; now = null; needed = null; why = null; found = []; edited = false; turns = [[], []];
       save(); drawHand();
       if (!D) return;
       if (S.hand.length < 4) { $('handnote').textContent = S.hand.length ? 'Pick at least four cards.' : ''; return draw(); }
@@ -228,11 +237,11 @@
       draw();
     }
 
-    // Work allowed per line in each pass; the last has no limit.
-    const BUDGETS = [300000, 3000000, 0];
+    // Work allowed per line in each pass.
+    const BUDGETS = [300000, 3000000, 30000000];
     async function findLines(mine) {
       let todo = H.lines;
-      left = todo.length; found = [];
+      left = todo.length; gaveUp = 0; found = [];
       for (const budget of BUDGETS) {
         const queue = [...todo], slow = [];
         await Promise.all(pool.map(async (w) => {
@@ -253,6 +262,9 @@
         if (!todo.length) return;
         draw();
       }
+      gaveUp = todo.length; left = 0;
+      if (!found.length && !edited) show(H.lines[0], null, mine);
+      draw();
     }
 
     /// Put `line` in the editor; `known` is its score if there is one.
@@ -267,7 +279,7 @@
       const key = JSON.stringify([turns, [...ignore]]);
       const same = () => mine === round && key === JSON.stringify([turns, [...ignore]]);
       const line = flat(turns);
-      now = known || { busy: true }; needed = null; draw();
+      now = known || { busy: true }; needed = null; why = null; draw();
       const bad = await quick.ask('dig_check_web', ask({ line }));
       if (!same()) return;
       now = { ...now, bad: Array.isArray(bad) ? bad : [] }; draw();
@@ -276,13 +288,18 @@
         if (!same()) return;
         now = r.error ? { error: r.error } : { ...r, bad: now.bad }; draw();
       }
-      if (now.p == null || !sizes().length) return;
-      const n = await scorer.ask('dig_needed_web', ask({ line, target: mull(), p: now.p }));
-      if (same() && !n.error) { needed = n; draw(); }
+      if (now.p == null) return;
+      if (sizes().length) {
+        const n = await scorer.ask('dig_needed_web', ask({ line, target: mull(), p: now.p }));
+        if (!same()) return;
+        if (!n.error) { needed = n; draw(); }
+      }
+      const e = await scorer.ask('dig_explain_web', ask({ line }));
+      if (same() && !e.error) { why = { ...e, line }; draw(); }
     }
     function edit() { edited = true; rescore(round); }
 
-    const label = (s) => ({ land: 'Play ', crack: 'Crack ', cast: H.playable.find(([n]) => n === s.card)?.[1] === 'cycle' ? 'Cycle ' : 'Cast ' }[s.do] + shown(s.card));
+    const label = (s) => s.do === 'surveil' ? `At the opponent’s end step, crack ${shown(s.card)} for ${H.surveil_land} and surveil 1` : ({ land: 'Play ', crack: 'Crack ', cast: H.playable.find(([n]) => n === s.card)?.[1] === 'cycle' ? 'Cycle ' : 'Cast ' }[s.do] + shown(s.card));
     const shown = (n) => S.plain && n === FILLER ? 'Other card' : S.plain && n === 'Murktide Regent' ? 'Blue card' : n;
 
     function drawHand() {
@@ -331,28 +348,53 @@
         ${now?.error ? `<p class="err">${esc(now.error)}</p>` : ''}
         ${now?.busy ? `<p class="soft">Scoring this line. With two cantrips and no protection in hand it can take a minute.</p>` : ''}
         ${S.protect && H.secured ? `<p class="soft">You hold on to ${H.secured.map(esc).join(' and ')} the whole way.</p>` : ''}
-        ${S.protect && !H.secured ? `<p class="soft">This hand has no protection that is sure to work, so a hit has to find or cast some too.</p>` : ''}`;
+        ${S.protect && !H.secured ? `<p class="soft">This hand has no protection that is sure to work, so a hit has to find or cast some too.</p>` : ''}
+        ${p != null ? evidence() : ''}`;
       drawLine(); drawOthers();
+    }
+
+    /// How the shown line's number adds up, from its breakdown.
+    function evidence() {
+      const open = S.why === false ? '' : 'open';
+      if (!why) return `<details class="why" ${open}><summary>How this number adds up</summary><p>Working it out…</p></details>`;
+      const turnOf = (i) => 1 + why.line.slice(0, i).filter((s) => s.do === 'pass').length;
+      let sum = 0;
+      const rows = why.stages.map((s) => {
+        sum += s.p;
+        const what = s.step == null ? (s.turn === 1 && !S.draw ? 'The opening hand' : `Turn ${s.turn}: the draw for the turn`) : `Turn ${s.turn}: ${label(why.line[s.step])}`;
+        return `<tr><td>${esc(what)}</td><td class="p">${share(s.p)}</td><td class="p">${pct(sum)}</td></tr>`;
+      }).join('');
+      const cards = why.found.map(([names, p]) => `<tr><td>${names.length ? names.map((n) => esc(shown(n))).join(' and ') : 'Two or more other cards together'}</td><td class="p">${share(p)}</td></tr>`).join('');
+      const steps = [...new Set(why.choices.map(([i]) => i))];
+      const chose = steps.map((i) => `<li>${esc(label(why.line[i]))}, turn ${turnOf(i)}: ${why.choices.filter(([j]) => j === i).map(([, what, p]) => `${esc(what)} in ${pct(p)} of games`).join(', ')}.</li>`).join('');
+      const seen = why.line.filter((s) => s.do === 'crack' || s.do === 'surveil').length;
+      return `<details class="why" ${open}><summary>How this number adds up</summary>
+        <p>${why.library} cards are left in the library${seen ? ', before the fetch takes its land' : ''}. Every way they can come off the top is counted with its exact chance. The table shows where the hand first has everything it needs.</p>
+        <div class="scroll"><table><tr><th>The hand is completed by</th><th>Chance</th><th>So far</th></tr>${rows}<tr><td>Never, by turn ${S.turn}</td><td class="p">${pct(1 - why.p)}</td><td></td></tr></table></div>
+        ${cards ? `<div class="scroll"><table><tr><th>What it had drawn by then</th><th>Chance</th></tr>${cards}</table></div>` : ''}
+        ${chose ? `<p>Choices the line leaves open, each made for the best odds:</p><ul>${chose}</ul>` : ''}
+      </details>`;
     }
 
     function drawLine() {
       const bad = now?.bad || [];
-      const used = flat(turns).filter((s) => s.do !== 'crack' && s.card).map((s) => s.card);
+      const used = flat(turns).filter((s) => s.do !== 'crack' && s.do !== 'surveil' && s.card).map((s) => s.card);
       const spare = [...H.playable];
       for (const c of used) { const i = spare.findIndex(([n]) => n === c); if (i >= 0) spare.splice(i, 1); }
       const uniq = spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i);
-      const cracked = flat(turns).filter((s) => s.do === 'crack').map((s) => s.card);
+      const cracked = flat(turns).filter((s) => s.do === 'crack' || s.do === 'surveil').map((s) => s.card);
       let at = 0;
       $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
         if (k === 1 && t.length) at++;
         const chips = t.map((s, i) => {
           const why = bad[at++];
-          const see = s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
-          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${i ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
+          const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
+          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
         }).join('');
         const held = turns.slice(0, k + 1).flat().filter((s) => s.do === 'land' && H.playable.some(([n, kind]) => n === s.card && kind === 'fetch')).map((s) => s.card);
         for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
-        const adds = [...held.map((n) => [n, 'crack']), ...uniq].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${esc(shown(n))}</button>`).join('');
+        const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
+        const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
         return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? '<span class="step draw">Draw for the turn</span>' : ''}${chips}${adds}</div>`;
       }).join('') + `<p class="soft" style="padding:0.2rem 0 0.6rem">The rest is automatic: as soon as Doomsday can be cast, it is, with whatever land, Petal and rituals you have.</p>`;
       const total = D.total - S.hand.length;
@@ -361,10 +403,10 @@
         : `<p class="soft">No single card finishes this hand, so a hit needs at least two.</p>`;
     }
 
-    const words = (line) => split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw';
+    const words = (line) => split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => s.do === 'surveil' ? `${esc(H.surveil_land)} at the opponent’s end step` : esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw';
     function drawOthers() {
       const rows = found.slice(0, 6);
-      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : '';
+      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check here. Build one under “Your line” to score it.` : '';
       $('others').innerHTML = `<h2>Best lines for this hand</h2><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
     }
 
@@ -397,6 +439,7 @@
       $('protect').checked = S.protect; $('floor').value = S.floor;
       $('missing').querySelector('[value=protection]').disabled = !S.protect;
       if (!S.protect && $('missing').value === 'protection') $('missing').value = 'any';
+      $('lookbox').hidden = ['cantrips', 'random'].includes($('missing').value);
     }
 
     async function deal() {
@@ -433,15 +476,19 @@
     $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
     $('counts').onchange = fromCounts;
     $('deal').onclick = deal;
+    $('missing').onchange = () => { drawGoal(); deal(); };
+    $('result').addEventListener('toggle', (e) => { if (e.target.classList.contains('why')) { S.why = e.target.open; save(); } }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
     $('clear').onclick = () => { S.hand = []; ignore.clear(); loadHand(); };
     $('hand').onclick = (e) => { const c = e.target.closest('[data-i]'); if (!c) return; S.hand = S.hand.filter((_, i) => i !== +c.dataset.i); $('pickbox').open = true; ignore.clear(); loadHand(); };
     $('picker').onclick = (e) => { const b = e.target.closest('[data-n]'); if (!b || b.disabled) return; S.hand = [...S.hand, b.dataset.n]; ignore.clear(); loadHand(); };
     $('turns').onclick = (e) => {
       const d = e.target.closest('button')?.dataset; if (!d) return;
-      if (d.x) { const [k, i] = d.x.split(',').map(Number); const [s] = turns[k].splice(i, 1); if (s.do === 'land') { for (const t of turns) { const j = t.findIndex((x) => x.do === 'crack' && x.card === s.card); if (j >= 0) { t.splice(j, 1); break; } } } }
+      if (d.x) { const [k, i] = d.x.split(',').map(Number); const [s] = turns[k].splice(i, 1); if (s.do === 'land') { for (const t of turns) { const j = t.findIndex((x) => (x.do === 'crack' || x.do === 'surveil') && x.card === s.card); if (j >= 0) { t.splice(j, 1); break; } } } }
       else if (d.up) { const [k, i] = d.up.split(',').map(Number); const t = turns[k]; [t[i - 1], t[i]] = [t[i], t[i - 1]]; }
-      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle') t.push({ do: 'cast', card }); }
+      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle') t.push({ do: 'cast', card }); if (d.kind === 'surveil') t.push({ do: 'surveil', card }); }
+      // The end-step crack stays last in its turn.
+      turns = turns.map((t) => [...t.filter((x) => x.do !== 'surveil'), ...t.filter((x) => x.do === 'surveil')]);
       edit();
     };
     $('outs').onchange = (e) => {

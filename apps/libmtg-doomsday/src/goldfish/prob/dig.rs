@@ -35,7 +35,59 @@ pub enum Step {
     /// Cast or cycle a look, or cast a discard spell. A card no longer in hand (put back
     /// by a Brainstorm) or that cannot be paid for is passed over.
     Cast(String),
+    /// At the opponent's end step, crack this fetch for a land that enters tapped and
+    /// surveils 1. Only as a turn's last step, with a turn to follow.
+    Surveil(String),
     Pass,
+}
+
+/// Where the probability of a line goes, gathered while it is explained.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Mark {
+    /// The hand became a hit after `step` (`None`: a draw step) of `turn`, having drawn
+    /// these of the single-card outs.
+    Hit { turn: u32, step: Option<usize>, found: Vec<String> },
+    /// A choice the line leaves open was made this way at `step`.
+    Chose { step: usize, what: &'static str },
+}
+
+type Shares = Vec<(usize, f64)>;
+
+/// Shares of probability by [`Mark`]. `open` holds the options of each choice under
+/// way: the best value so far with its shares, and the shares gathered before it.
+#[derive(Default)]
+pub(super) struct Tally {
+    marks: Vec<Mark>,
+    shares: Option<Shares>,
+    open: Vec<(f64, Shares, Shares)>,
+    by_position: HashMap<u64, (f64, Shares)>,
+    singles: Vec<String>,
+}
+
+fn add(shares: &mut Shares, mark: usize, p: f64) {
+    match shares.iter_mut().find(|(m, _)| *m == mark) {
+        Some(e) => e.1 += p,
+        None => shares.push((mark, p)),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Stage {
+    pub turn: u32,
+    /// Index into the line; `None` is the turn's draw step.
+    pub step: Option<usize>,
+    pub p: f64,
+}
+
+/// A line's probability split by when the hand was completed, by the single-card outs
+/// drawn by then (none: a combination of other cards), and by the choices made.
+#[derive(Debug, Clone, Serialize)]
+pub struct Explanation {
+    pub p: f64,
+    pub library: usize,
+    pub stages: Vec<Stage>,
+    pub found: Vec<(Vec<String>, f64)>,
+    pub choices: Vec<(usize, &'static str, f64)>,
 }
 
 pub struct Question<'a> {
@@ -53,6 +105,9 @@ pub struct Answer {
     /// The search stopped at its budget and `p` is a lower bound.
     pub at_least: bool,
 }
+
+/// [`Question::lines`] offers no more than this many.
+const MAX_LINES: usize = 60;
 
 /// A card that dies in the library: neither mana, look, protection nor blue.
 const INERT: &str = "Orcish Bowmasters";
@@ -161,8 +216,15 @@ impl Question<'_> {
         out
     }
 
+    /// A land in the library that [`Step::Surveil`] can find.
+    pub fn surveil_land(&self) -> Option<String> {
+        let p = self.prob(&library_for(self.deck, self.hand));
+        p.surveil_land().map(|id| p.name(id).to_string())
+    }
+
     /// Lines worth scoring: each land on turn 1, the looks in every order split over the
-    /// turns, a second land first when turn 2 casts something. A line that another one
+    /// turns, a second land first when turn 2 casts something, a turn-1 fetch cracked at
+    /// once or kept for [`Step::Surveil`]. A line that another one
     /// merely extends is left out: the extra look is only taken once the hand has failed.
     /// The lines that look most on turn 1 come first.
     pub fn lines(&self) -> Vec<Vec<Step>> {
@@ -204,21 +266,30 @@ impl Question<'_> {
                     if last.iter().any(|n| self.strips(n)) {
                         continue;
                     }
-                    let head: Vec<Step> = first.map_or(Vec::new(), |i| play(&lands[i]));
                     let (now, later) = order.split_at(split);
-                    let mut line = head;
-                    line.extend(now.iter().cloned().map(Step::Cast));
-                    if later.is_empty() {
-                        raw.push(line);
-                        continue;
-                    }
-                    line.push(Step::Pass);
-                    let seconds = (0..lands.len()).filter(|&i| Some(i) != first);
-                    for second in std::iter::once(None).chain(seconds.map(Some)) {
-                        let mut l = line.clone();
-                        l.extend(second.map_or(Vec::new(), |i| play(&lands[i])));
-                        l.extend(later.iter().cloned().map(Step::Cast));
-                        raw.push(l);
+                    let late_fetch = first.filter(|&i| lands[i].1 == "fetch" && self.cutoff > 1);
+                    for late in [false, true] {
+                        let mut line: Vec<Step> = match (late, first, late_fetch) {
+                            (false, Some(i), _) => play(&lands[i]),
+                            (false, None, _) => Vec::new(),
+                            (true, _, Some(i)) => vec![Step::Land(lands[i].0.clone())],
+                            (true, _, None) => continue,
+                        };
+                        line.extend(now.iter().cloned().map(Step::Cast));
+                        if late {
+                            line.push(Step::Surveil(lands[late_fetch.expect("late")].0.clone()));
+                        } else if later.is_empty() {
+                            raw.push(line);
+                            continue;
+                        }
+                        line.push(Step::Pass);
+                        let seconds = (0..lands.len()).filter(|&i| Some(i) != first);
+                        for second in std::iter::once(None).chain(seconds.map(Some)) {
+                            let mut l = line.clone();
+                            l.extend(second.map_or(Vec::new(), |i| play(&lands[i])));
+                            l.extend(later.iter().cloned().map(Step::Cast));
+                            raw.push(l);
+                        }
                     }
                 }
             }
@@ -235,6 +306,7 @@ impl Question<'_> {
         lines.retain(|l| !all.iter().any(|m| m.len() > l.len() && m.starts_with(l)));
         let early = |l: &Vec<Step>| l.iter().take_while(|s| **s != Step::Pass).filter(|s| matches!(s, Step::Cast(_))).count();
         lines.sort_by_key(|l| (std::cmp::Reverse(early(l)), l.len()));
+        lines.truncate(MAX_LINES);
         lines
     }
 }
@@ -258,6 +330,38 @@ impl Scorer {
         p.line = Some(line.to_vec());
         let v = p.p_cast(self.on_play);
         Answer { p: v, at_least: p.over_budget }
+    }
+
+    /// [`Scorer::score`] with no budget, split up. `singles` are the single-card outs.
+    pub fn explain(&mut self, line: &[Step], singles: &[String]) -> Explanation {
+        let p = &mut self.prob;
+        p.budget = 0;
+        p.line = Some(line.to_vec());
+        p.tally = Some(Tally { shares: Some(Vec::new()), singles: singles.to_vec(), ..Tally::default() });
+        p.weight = 1.0;
+        let library = p.lib_size();
+        let v = p.p_cast(self.on_play);
+        let tally = p.tally.take().expect("set above");
+        let mut out = Explanation { p: v, library, stages: Vec::new(), found: Vec::new(), choices: Vec::new() };
+        for (mark, share) in tally.shares.expect("no choice is left open") {
+            match &tally.marks[mark] {
+                Mark::Hit { turn, step, found } => {
+                    match out.stages.iter_mut().find(|s| s.turn == *turn && s.step == *step) {
+                        Some(s) => s.p += share,
+                        None => out.stages.push(Stage { turn: *turn, step: *step, p: share }),
+                    }
+                    match out.found.iter_mut().find(|(f, _)| f == found) {
+                        Some(f) => f.1 += share,
+                        None => out.found.push((found.clone(), share)),
+                    }
+                }
+                Mark::Chose { step, what } => out.choices.push((*step, what, share)),
+            }
+        }
+        out.stages.sort_by_key(|s| (s.turn, s.step.map_or(0, |i| i + 1)));
+        out.found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out.choices.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.total_cmp(&a.2)));
+        out
     }
 }
 
@@ -390,13 +494,24 @@ impl Prob {
             Step::Crack(n) => {
                 if let Some(fetch) = self.fetch_in_play(n) {
                     let mut best = 0.0f64;
+                    let choice = self.choose();
                     for color in self.colors_found() {
                         if let Some((target, shuffled)) = self.crack(fetch, color) {
-                            best = best.max(self.value());
+                            self.option();
+                            let v = self.value();
+                            self.option_valued(v, None);
+                            best = best.max(v);
                             self.uncrack(fetch, target, shuffled);
                         }
                     }
+                    self.chosen(choice);
                     return best;
+                }
+            }
+            Step::Surveil(n) => {
+                if self.surveil_problem(n, self.line.as_ref().and_then(|l| l.get(self.at))).is_none() {
+                    let (fetch, land) = (self.fetch_in_play(n).expect("checked"), self.surveil_land().expect("checked"));
+                    return self.surveil_value(fetch, land);
                 }
             }
             Step::Cast(n) => {
@@ -406,14 +521,19 @@ impl Prob {
                         if !ways.is_empty() {
                             let saved = std::mem::replace(&mut self.stripped, true);
                             let mut best = 0.0f64;
+                            let choice = self.choose();
                             for pay in ways {
-                                best = best.max(self.with_payment(&[pay], |p| {
+                                self.option();
+                                let v = self.with_payment(&[pay], |p| {
                                     p.to_graveyard(id);
                                     let v = p.value();
                                     p.to_hand(id);
                                     v
-                                }));
+                                });
+                                self.option_valued(v, None);
+                                best = best.max(v);
                             }
+                            self.chosen(choice);
                             self.stripped = saved;
                             return best;
                         }
@@ -427,6 +547,164 @@ impl Prob {
             }
         }
         self.value()
+    }
+
+    fn surveil_land(&self) -> Option<ObjId> {
+        (0..self.lib.len()).filter(|&c| self.facts[c].is_land && self.facts[c].etb_surveil == 1).find_map(|c| self.lib[c].last().copied())
+    }
+
+    /// Why [`Step::Surveil`] of fetch `n` cannot be taken before step `next`.
+    fn surveil_problem(&self, n: &str, next: Option<&Step>) -> Option<&'static str> {
+        if self.fetch_in_play(n).is_none() {
+            Some("it is not in play")
+        } else if self.surveil_land().is_none() {
+            Some("no surveil land is left in the library")
+        } else if self.turn >= self.cutoff {
+            Some("your last turn is over by then")
+        } else if next != Some(&Step::Pass) {
+            Some("it has to be the last thing that turn")
+        } else {
+            None
+        }
+    }
+
+    fn surveil_fetch(&mut self, fetch: ObjId, land: ObjId) -> Vec<ObjId> {
+        self.state.rezone(fetch, Zone::Graveyard);
+        self.remove_from_lib(land);
+        self.state.rezone_onto_battlefield(land, true);
+        let shuffled = std::mem::take(&mut self.top);
+        for &id in &shuffled {
+            self.push_class(id);
+        }
+        shuffled
+    }
+
+    fn undo_surveil_fetch(&mut self, fetch: ObjId, land: ObjId, shuffled: Vec<ObjId>) {
+        for &id in shuffled.iter().rev() {
+            self.remove_from_lib(id);
+        }
+        self.top = shuffled;
+        self.state.rezone(land, Zone::Library);
+        self.push_class(land);
+        self.state.rezone_onto_battlefield(fetch, false);
+    }
+
+    fn surveil_value(&mut self, fetch: ObjId, land: ObjId) -> f64 {
+        let shuffled = self.surveil_fetch(fetch, land);
+        let mut acc = 0.0;
+        self.with_seen(1, &mut |o: &mut Prob, seen: &[ObjId]| {
+            let card = seen[0];
+            let choice = o.choose();
+            o.option();
+            let saved = std::mem::replace(&mut o.top, vec![card]);
+            let keep = o.value();
+            o.top = saved;
+            o.option_valued(keep, Some("left the card on top"));
+            o.option();
+            o.state.rezone(card, Zone::Graveyard);
+            let bin = o.value();
+            o.state.rezone(card, Zone::Library);
+            o.option_valued(bin, Some("put the card in the graveyard"));
+            o.chosen(choice);
+            keep.max(bin)
+        }, &mut |p, v| acc += p * v);
+        self.undo_surveil_fetch(fetch, land, shuffled);
+        acc
+    }
+
+    // ── Explaining ──────────────────────────────────────────────────────────────
+
+    fn mark(&mut self, mark: Mark) {
+        let weight = self.weight;
+        let t = self.tally.as_mut().expect("explaining");
+        let i = t.marks.iter().position(|m| *m == mark).unwrap_or_else(|| {
+            t.marks.push(mark);
+            t.marks.len() - 1
+        });
+        add(t.shares.as_mut().expect("inside an option"), i, weight);
+    }
+
+    /// [`Prob::value`] of an unsolved-or-solved position, its shares added to the tally
+    /// at the current weight.
+    pub(super) fn value_tallied(&mut self, key: u64) -> f64 {
+        let known = self.tally.as_ref().and_then(|t| t.by_position.get(&key).cloned());
+        let (v, shares) = known.unwrap_or_else(|| {
+            let outer = self.tally.as_mut().expect("explaining").shares.replace(Vec::new());
+            let weight = std::mem::replace(&mut self.weight, 1.0);
+            let v = if self.casts_by_cutoff() {
+                let line = self.line.as_deref().unwrap_or(&[]);
+                let passes = line[..self.at.min(line.len())].iter().filter(|s| **s == Step::Pass).count() as u32;
+                let step = match self.at.checked_sub(1).map(|i| &line[i]) {
+                    Some(s) if *s != Step::Pass && self.turn - 1 <= passes => Some(self.at - 1),
+                    _ => None,
+                };
+                let singles = &self.tally.as_ref().expect("explaining").singles;
+                let mut found: Vec<String> = Vec::new();
+                for &id in self.hand.iter().filter(|id| !self.opening.contains(id)) {
+                    let n = self.name(id);
+                    if singles.iter().any(|s| s == n) && !found.iter().any(|f| f == n) {
+                        found.push(n.to_string());
+                    }
+                }
+                found.sort();
+                self.mark(Mark::Hit { turn: self.turn, step, found });
+                1.0
+            } else if self.line.is_some() {
+                self.follow()
+            } else {
+                0.0
+            };
+            self.weight = weight;
+            let t = self.tally.as_mut().expect("explaining");
+            let shares = std::mem::replace(&mut t.shares, outer).expect("set above");
+            t.by_position.insert(key, (v, shares.clone()));
+            (v, shares)
+        });
+        let weight = self.weight;
+        if let Some(mine) = self.tally.as_mut().and_then(|t| t.shares.as_mut()) {
+            shares.iter().for_each(|&(m, p)| add(mine, m, weight * p));
+        }
+        v
+    }
+
+    /// Opens a choice among options. Each option is bracketed by [`Prob::option`] and
+    /// [`Prob::option_valued`]; [`Prob::chosen`] keeps the shares of the best one.
+    pub(super) fn choose(&mut self) -> bool {
+        let Some(t) = self.tally.as_mut() else { return false };
+        let Some(outer) = t.shares.take() else { return false };
+        t.open.push((-1.0, Vec::new(), outer));
+        true
+    }
+
+    pub(super) fn option(&mut self) {
+        if let Some(t) = self.tally.as_mut().filter(|t| !t.open.is_empty() && t.shares.is_none()) {
+            t.shares = Some(Vec::new());
+        }
+    }
+
+    pub(super) fn option_valued(&mut self, v: f64, what: Option<&'static str>) {
+        if self.tally.as_ref().map_or(true, |t| t.open.is_empty() || t.shares.is_none()) {
+            return;
+        }
+        if let Some(what) = what {
+            self.mark(Mark::Chose { step: self.at.saturating_sub(1), what });
+        }
+        let t = self.tally.as_mut().expect("checked");
+        let shares = t.shares.take().expect("checked");
+        let best = t.open.last_mut().expect("checked");
+        if v > best.0 {
+            (best.0, best.1) = (v, shares);
+        }
+    }
+
+    pub(super) fn chosen(&mut self, opened: bool) {
+        if !opened {
+            return;
+        }
+        let t = self.tally.as_mut().expect("opened");
+        let (_, best, mut outer) = t.open.pop().expect("opened");
+        best.iter().for_each(|&(m, p)| add(&mut outer, m, p));
+        t.shares = Some(outer);
     }
 
     /// Walk `line` drawing nothing: per step, what stops it. Of the ways to pay, the one
@@ -488,6 +766,17 @@ impl Prob {
                         with(Some("it is not in play"), tail)
                     }
                 }
+            }
+            Step::Surveil(n) => {
+                if let Some(why) = self.surveil_problem(n, rest.first()) {
+                    let tail = self.try_line(rest);
+                    return with(Some(why), tail);
+                }
+                let (fetch, land) = (self.fetch_in_play(n).expect("checked"), self.surveil_land().expect("checked"));
+                let shuffled = self.surveil_fetch(fetch, land);
+                let tail = self.try_line(rest);
+                self.undo_surveil_fetch(fetch, land, shuffled);
+                with(None, tail)
             }
             Step::Cast(n) => {
                 let Some(id) = self.held(n) else {
@@ -583,7 +872,8 @@ mod tests {
     fn deck() -> Vec<(String, i32, String)> {
         [
             ("Doomsday", 4), ("Dark Ritual", 4), ("Lotus Petal", 2), ("Underground Sea", 4), ("Polluted Delta", 4),
-            ("Force of Will", 4), ("Ponder", 4), ("Murktide Regent", 4), ("Thoughtseize", 4), ("Orcish Bowmasters", 26),
+            ("Force of Will", 4), ("Ponder", 4), ("Murktide Regent", 4), ("Thoughtseize", 4), ("Orcish Bowmasters", 25),
+            ("Undercity Sewers", 1),
         ]
         .map(|(n, k)| (n.to_string(), k, "main".to_string()))
         .to_vec()
@@ -596,6 +886,7 @@ mod tests {
                 "land" => Step::Land(card.to_string()),
                 "crack" => Step::Crack(card.to_string()),
                 "cast" => Step::Cast(card.to_string()),
+                "surveil" => Step::Surveil(card.to_string()),
                 _ => Step::Pass,
             })
             .collect()
@@ -638,6 +929,42 @@ mod tests {
         let exact = drawn + (1.0 - drawn) * (1.0 - miss(51, 4, 3) * miss(51, 4, 1));
 
         assert!((p - exact).abs() < 1e-9, "{p} {exact}");
+    }
+
+    /// The surveil keeps an out or bins a miss, so turn 2 draws a second card.
+    #[test]
+    fn a_surveil_land_at_end_of_turn_is_a_look() {
+        let l = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea")]);
+        let p = ask(Hit::Cast, |q| q.scorer(&[]).score(&l, 0)).p;
+        let exact = 1.0 - miss(52, 6, 2);
+        assert!((p - exact).abs() < 1e-9, "{p} {exact}");
+        let mid_turn = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("cast", "Ponder")]);
+        assert_eq!(ask(Hit::Cast, |q| q.problems(&mid_turn))[1].as_deref(), Some("it has to be the last thing that turn"));
+        let then_ponder = [l, line(&[("cast", "Ponder")])].concat();
+        assert!(ask(Hit::Cast, |q| q.lines()).contains(&then_ponder));
+    }
+
+    #[test]
+    fn an_explanation_accounts_for_the_whole_probability() {
+        let singles = ["Dark Ritual".to_string(), "Lotus Petal".to_string()];
+        let lines = ask(Hit::Cast, |q| q.lines());
+        for l in &lines {
+            let (p, e) = ask(Hit::Cast, |q| (q.scorer(&[]).score(l, 0).p, q.scorer(&[]).explain(l, &singles)));
+            let by_stage: f64 = e.stages.iter().map(|s| s.p).sum();
+            let by_card: f64 = e.found.iter().map(|f| f.1).sum();
+            assert!((e.p - p).abs() < 1e-9 && (by_stage - p).abs() < 1e-9 && (by_card - p).abs() < 1e-9, "{l:?} {p} {e:?}");
+        }
+        let ponder = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]);
+        let e = ask(Hit::Cast, |q| q.scorer(&[]).explain(&ponder, &singles));
+        let seen = 1.0 - miss(52, 6, 3);
+        let shares: Vec<(u32, Option<usize>, f64)> = e.stages.iter().map(|s| (s.turn, s.step, s.p)).collect();
+        // A miss is shuffled away; the shuffled draw is Ponder's, the next is turn 2's.
+        let want = [(1, Some(2), seen + (1.0 - seen) * 6.0 / 52.0), (2, None, (1.0 - seen) * 46.0 / 52.0 * 6.0 / 51.0)];
+        assert_eq!(shares.len(), 2, "{shares:?}");
+        for (got, want) in shares.iter().zip(want) {
+            assert!(got.0 == want.0 && got.1 == want.1 && (got.2 - want.2).abs() < 1e-9, "{shares:?}");
+        }
+        assert!(e.choices.iter().any(|&(step, what, p)| step == 2 && what == "shuffled and drew" && (p - (1.0 - seen)).abs() < 1e-9), "{:?}", e.choices);
     }
 
     #[test]

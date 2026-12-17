@@ -12,6 +12,7 @@ fn show(line: &[Step]) -> String {
             Step::Land(c) => format!("play {c}"),
             Step::Crack(c) => format!("crack {c}"),
             Step::Cast(c) => c.clone(),
+            Step::Surveil(c) => format!("end of turn: {c} for a surveil land"),
             Step::Pass => "/ T2".to_string(),
         })
         .collect::<Vec<_>>()
@@ -44,10 +45,14 @@ fn main() {
         let mut scored: Vec<_> = lines.iter().map(|l| { let t = std::time::Instant::now(); let v = scorer.score(l, 0); (v.p, t.elapsed().as_secs_f64(), l) }).collect();
         println!("  {} lines, {:.2}s", lines.len(), t.elapsed().as_secs_f64());
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (p, s, l) in scored.iter().take(4) {
+        for (p, s, l) in scored.iter().take(6) {
             println!("  {p:.6} ({s:.2}s) {}", show(l));
         }
         if let Some((_, _, l)) = scored.first() {
+            let t = std::time::Instant::now();
+            let singles: Vec<String> = q.outs().into_iter().map(|(n, _)| n).collect();
+            let e = q.scorer(&[]).explain(l, &singles);
+            println!("  explained in {:.2}s: {e:?}", t.elapsed().as_secs_f64());
             let t = std::time::Instant::now();
             println!("  outs needed to match {mull:.3}: {:?} ({:.2}s)", outs_needed(&q, l, [mull], 24)[0], t.elapsed().as_secs_f64());
         }
