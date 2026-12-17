@@ -552,7 +552,7 @@ impl DDGoldfishStrategy {
                 self.want_color = color;
                 land_id(land).and_then(|id| tap_for(state, id, color, legal))
             }
-            Step::CastPetal { id, .. } | Step::CastRitual(id) | Step::CastLed(id) | Step::CastTutor(id) | Step::CastCantrip(id) => cast_id(legal, id),
+            Step::CastPetal { id, .. } | Step::CastRitual(id) | Step::CastLed(id) | Step::CastTutor(id) | Step::CastCantrip(id) | Step::Cast(id) => cast_id(legal, id),
             Step::Cycle { id, sacrifice } => {
                 self.want_sacrifice = sacrifice.and_then(land_id);
                 activate(legal, id)

@@ -45,6 +45,8 @@ pub enum Step {
     /// With the draw effect on the stack: hand discarded, three mana floated.
     CrackLed { id: ObjId, color: Color },
     CastDoomsday,
+    /// The goal card of [`Goal::InHand`].
+    Cast(ObjId),
 }
 
 impl Step {
@@ -61,7 +63,7 @@ impl Step {
             Step::CastTutor(_) => 5,
             Step::Cycle { .. } | Step::CastCantrip(_) => 6,
             Step::CrackLed { .. } => 7,
-            Step::CastDoomsday => 8,
+            Step::CastDoomsday | Step::Cast(_) => 8,
         }
     }
 }
@@ -71,6 +73,14 @@ impl Step {
 pub struct Plan {
     pub turn: u32,
     pub steps: Vec<(u32, Step)>,
+}
+
+/// What the plan casts: Doomsday, reached by tutors and looks as well as from hand, or a
+/// named card that must already be in hand (nothing in a plan draws an unknown card).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goal<'n> {
+    Doomsday,
+    InHand(&'n str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -836,27 +846,54 @@ fn tap_color(info: LandInfo) -> Option<Color> {
     }
 }
 
-/// The earliest plan casting Doomsday by `max_turn`, after `spent` (see
+/// The earliest plan casting `goal` by `max_turn`, after `spent` (see
 /// [`recipe::Spent`]) has been charged to this turn.
-pub fn plan_spent(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) -> Option<Plan> {
+pub fn plan_goal(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32, goal: Goal) -> Option<Plan> {
     let f = Facts::read(state, who, spent);
     if std::env::var_os("PLAN_DEBUG").is_some() {
         let hand: Vec<String> = f.hand.iter().map(|&(id, r)| format!("{}={:?}", state.objects.get(&id).map_or("?", |o| o.catalog_key.as_str()), r)).collect();
         eprintln!("facts: now={} drop={} floating={:?} in_play={} known_top={:?} dd_lib={} acquirable={:?} bound(now)={} hand=[{}]", f.now, f.land_drop_now, f.floating, f.in_play.len(), f.known_top_dd, f.dd_in_library, f.acquirable_by(), f.mana_bound(f.now), hand.join(", "));
     }
-    let first = f.acquirable_by()?;
+    // The goal step and the mana it needs: (black pips, other pips, open requirements).
+    let (first, card, pips): (u32, Option<ObjId>, Vec<Option<Color>>) = match goal {
+        Goal::Doomsday => (f.acquirable_by()?, None, vec![Some(Color::Black); 3]),
+        Goal::InHand(name) => {
+            let id = state.hand_of(who).find(|c| c.catalog_key == name)?.id;
+            let cost = card_def(state, id)?.mana_cost();
+            let mut pips = Vec::new();
+            for ch in cost.chars() {
+                match ch {
+                    'B' => pips.push(Some(Color::Black)),
+                    'U' => pips.push(Some(Color::Blue)),
+                    'W' => pips.push(Some(Color::White)),
+                    'R' => pips.push(Some(Color::Red)),
+                    'G' => pips.push(Some(Color::Green)),
+                    d if d.is_ascii_digit() => pips.extend(std::iter::repeat(None).take(d.to_digit(10).unwrap() as usize)),
+                    _ => {}
+                }
+            }
+            (f.now, Some(id), pips)
+        }
+    };
+    let black = pips.iter().filter(|c| **c == Some(Color::Black)).count() as u32;
     for t in first.max(f.now)..=max_turn {
-        if f.mana_bound(t) < 3 || f.black_bound(t) < 3 {
+        if f.mana_bound(t) < pips.len() as u32 || f.black_bound(t) < black {
             continue;
         }
         let mut s = Search::new(&f);
-        s.steps.push((t, Step::CastDoomsday));
-        let open = vec![
-            Req::Mana(Some(Color::Black), t, true),
-            Req::Mana(Some(Color::Black), t, true),
-            Req::Mana(Some(Color::Black), t, true),
-            Req::Payoff(t),
-        ];
+        let mut open = Vec::new();
+        match card {
+            None => {
+                s.steps.push((t, Step::CastDoomsday));
+                open.extend(pips.iter().map(|&c| Req::Mana(c, t, true)));
+                open.push(Req::Payoff(t));
+            }
+            Some(id) => {
+                s.used.push(id);
+                s.steps.push((t, Step::Cast(id)));
+                open.extend(pips.iter().map(|&c| Req::Mana(c, t, false)));
+            }
+        }
         if s.solve(open) {
             let mut steps = s.steps;
             steps.sort_by_key(|&(turn, step)| (turn, step.rank()));
@@ -866,13 +903,18 @@ pub fn plan_spent(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) 
     None
 }
 
+/// [`plan_goal`] for Doomsday.
+pub fn plan_spent(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32) -> Option<Plan> {
+    plan_goal(state, who, spent, max_turn, Goal::Doomsday)
+}
+
 /// The earliest plan casting Doomsday by `max_turn` from the state as it stands.
 pub fn plan(state: &SimState, who: PlayerId, max_turn: u32) -> Option<Plan> {
     plan_spent(state, who, Spent::default(), max_turn)
 }
 
-/// The plan for an opening `hand` from `deck` (library = deck minus hand), rendered.
-pub fn plan_for_hand(deck: &[(String, i32, String)], hand: &[String], max_turn: u32) -> String {
+/// The plan for `goal` from an opening `hand` of `deck` (library = deck minus hand), rendered.
+pub fn plan_for_hand(deck: &[(String, i32, String)], hand: &[String], max_turn: u32, goal: Goal) -> String {
     let catalog = libmtg_engine::build_catalog();
     let library = super::oracle::library_for(deck, hand);
     let mut state = SimState::new(libmtg_engine::PlayerState::new("us"), libmtg_engine::PlayerState::new("opp"));
@@ -887,7 +929,7 @@ pub fn plan_for_hand(deck: &[(String, i32, String)], hand: &[String], max_turn: 
     for n in &library {
         state.place_card(PlayerId::Us, n, libmtg_engine::Zone::Library);
     }
-    match plan(&state, PlayerId::Us, max_turn) {
+    match plan_goal(&state, PlayerId::Us, Spent::default(), max_turn, goal) {
         Some(p) => format!("T{} plan:\n{}", p.turn, p.render(&state)),
         None => "no plan".to_string(),
     }
@@ -907,7 +949,7 @@ impl Plan {
         let mut draws = false;
         for &(_, step) in &self.steps {
             match step {
-                Step::PlayLand(id) | Step::CastPetal { id, .. } | Step::CastRitual(id) | Step::CastLed(id) | Step::CastCantrip(id) | Step::CrackLed { id, .. } => push(id),
+                Step::PlayLand(id) | Step::CastPetal { id, .. } | Step::CastRitual(id) | Step::CastLed(id) | Step::CastCantrip(id) | Step::CrackLed { id, .. } | Step::Cast(id) => push(id),
                 Step::CastTutor(id) => {
                     draws = true;
                     push(id);
@@ -944,7 +986,7 @@ impl Plan {
                     Step::CrackFetch { fetch, colors } => format!("crack {} for {}", name(fetch), colors.iter().flatten().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("+")),
                     Step::Tap { land: l, color } => format!("tap {} for {}", land(l), col(color)),
                     Step::CastPetal { id, color } => format!("cast {} ({})", name(id), col(color)),
-                    Step::CastRitual(id) | Step::CastLed(id) | Step::CastTutor(id) | Step::CastCantrip(id) => format!("cast {}", name(id)),
+                    Step::CastRitual(id) | Step::CastLed(id) | Step::CastTutor(id) | Step::CastCantrip(id) | Step::Cast(id) => format!("cast {}", name(id)),
                     Step::Cycle { id, sacrifice } => format!("cycle {}{}", name(id), sacrifice.map_or(String::new(), |l| format!(" sacrificing {}", land(l)))),
                     Step::CrackLed { id, color } => format!("crack {} for {:?} (draw on the stack)", name(id), color),
                     Step::CastDoomsday => "cast Doomsday".to_string(),

@@ -57,7 +57,7 @@ impl From<MullArg> for MullMode {
             MullArg::TurboTamiyo => MullMode::TurboTamiyo,
             MullArg::LearnedSpeed => MullMode::LearnedSpeed,
             MullArg::LearnedInteractive => MullMode::LearnedInteractive,
-            MullArg::Ladder => MullMode::Ladder { rule: KeepRule { det_by: 2, two_piece: false, protected: false }, floor: 3 },
+            MullArg::Ladder => MullMode::Ladder { rule: KeepRule::det(2), floor: 3 },
         }
     }
 }
@@ -236,6 +236,16 @@ struct Args {
     /// Sampled sevens per continuation estimate for `--powder-ladder`.
     #[arg(long, default_value_t = 60)]
     lookahead: u32,
+    /// With `--ladder RULE`: run the ladder over every composition of the deck in which
+    /// the named cards take the listed counts, e.g. `Leyline of the Void=0-4|Dauthi
+    /// Voidwalker=0,2,4|Lotus Petal=0-4` (`|` between cards; a range `a-b` or a list).
+    /// Added cards displace copies of the `--fill` cards in order; removed cards are
+    /// replaced by the first `--fill` card. One TSV row per composition.
+    #[arg(long)]
+    sweep: Option<String>,
+    /// Cards that make room for a `--sweep` (`|`-separated, cut in this order).
+    #[arg(long)]
+    fill: Option<String>,
     /// Opening sevens to deal for `--ladder`.
     #[arg(long, default_value_t = 100_000)]
     deals: u32,
@@ -275,6 +285,9 @@ struct Args {
     /// `|`-separated).
     #[arg(long)]
     plan_hands: Option<String>,
+    /// With `--plan-hands`: plan the cast of this card from hand instead of Doomsday.
+    #[arg(long)]
+    plan_goal: Option<String>,
     /// P(cast by `--cutoff`) for each hand in FILE under the opening hand's own looks
     /// (`goldfish::prob`): `p<TAB>nodes (secs)<TAB>hand`. Honors `--play`/`--draw`.
     #[arg(long)]
@@ -324,6 +337,78 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let (Some(spec), Some(rule_spec)) = (&args.sweep, &args.ladder) {
+        let Some(rule) = KeepRule::parse(rule_spec.trim()) else {
+            eprintln!("error: bad ladder rule {rule_spec:?}");
+            return ExitCode::FAILURE;
+        };
+        let axes = match parse_sweep(spec) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let fill: Vec<String> = args.fill.as_deref().unwrap_or("").split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let mut grid: Vec<Vec<i32>> = vec![vec![]];
+        for (_, counts) in &axes {
+            grid = grid.iter().flat_map(|g| counts.iter().map(move |&c| { let mut g = g.clone(); g.push(c); g })).collect();
+        }
+        let jobs: Vec<(Vec<i32>, Vec<(String, i32, String)>)> = grid
+            .iter()
+            .map(|g| {
+                let set: Vec<(String, i32)> = axes.iter().zip(g).map(|((n, _), &c)| (n.clone(), c)).collect();
+                compose(&deck, &set, &fill).map(|d| (g.clone(), d))
+            })
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1)
+            });
+        let threads = if args.threads == 0 { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { args.threads };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results: std::sync::Mutex<Vec<(usize, libmtg_doomsday::goldfish::ladder::Ladder)>> = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|sc| {
+            for _ in 0..threads.min(jobs.len()) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= jobs.len() {
+                        break;
+                    }
+                    let l = mull_ladder(&jobs[i].1, args.deals, rule, args.floor, args.seed);
+                    results.lock().unwrap().push((i, l));
+                });
+            }
+        });
+        let mut results = results.into_inner().unwrap();
+        results.sort_by_key(|(i, _)| *i);
+        let sizes: Vec<String> = (args.floor..=7).rev().map(|s| s.to_string()).collect();
+        println!(
+            "# ladder {} deals {} floor {} seed {}\n{}\tq{}\td{}\treach\treach_draw\tq7_det1\tq7_det2\tq7_det3\tq7_held\tq7_cast\tq7_held_only\tq7_cast_only\tq7_2p_only",
+            rule.label(), args.deals, args.floor, args.seed,
+            axes.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join("\t"),
+            sizes.join("\tq"),
+            sizes.join("\td"),
+        );
+        for (i, l) in &results {
+            let g = &jobs[*i].0;
+            let dfloor = l.draw_at.last().copied().unwrap_or(0.0);
+            let q7 = l.p_at[0] * l.deals as f64;
+            let share = |n: u32| if q7 > 0.0 { n as f64 / q7 } else { 0.0 };
+            println!(
+                "{}\t{}\t{}\t{:.5}\t{:.5}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}",
+                g.iter().map(|c| c.to_string()).collect::<Vec<_>>().join("\t"),
+                l.p_at.iter().map(|p| format!("{p:.5}")).collect::<Vec<_>>().join("\t"),
+                l.draw_at.iter().map(|p| format!("{p:.5}")).collect::<Vec<_>>().join("\t"),
+                l.p_reach,
+                l.p_reach + (1.0 - l.p_reach) * dfloor,
+                share(l.seven_det_turn[1]), share(l.seven_det_turn[2]), share(l.seven_det_turn[3]),
+                share(l.seven_held), share(l.seven_cast), share(l.seven_held_only), share(l.seven_cast_only), share(l.seven_two_piece_only),
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if let Some(specs) = &args.ladder {
         let total: i32 = deck.iter().filter(|(_, _, b)| b == "main").map(|(_, q, _)| *q).sum();
         println!("Mulligan ladder: {total}-card deck, {} sevens per rule, floor {} cards\n", args.deals, args.floor);
@@ -339,8 +424,18 @@ fn main() -> ExitCode {
                 println!("  {:>5} {:>11.2}% {:>11.2}%", l.size_at(i), 100.0 * p, 100.0 * st);
             }
             println!("  reach a qualifying hand before the forced {}-card keep: {:.2}%", l.floor, 100.0 * l.p_reach);
+            if let Some(d) = l.draw_at.last() {
+                println!("  on the draw, the forced keep's draw step adds: {:.2}% (× {:.1}% forced) → {:.2}%", 100.0 * d, 100.0 * (1.0 - l.p_reach), 100.0 * (l.p_reach + (1.0 - l.p_reach) * d));
+            }
             let q7 = l.p_at[0] * l.deals as f64;
             if q7 > 0.0 {
+                if rule.held.is_some() || rule.cast.is_some() {
+                    println!(
+                        "  qualifying sevens: {} {:.1}% (alone {:.1}%)  cast {} {:.1}% (alone {:.1}%)",
+                        rule.held.unwrap_or("-"), 100.0 * l.seven_held as f64 / q7, 100.0 * l.seven_held_only as f64 / q7,
+                        rule.cast.unwrap_or("-"), 100.0 * l.seven_cast as f64 / q7, 100.0 * l.seven_cast_only as f64 / q7,
+                    );
+                }
                 println!(
                     "  qualifying sevens: T1 {:.1}%  T2 {:.1}%  T3 {:.1}%{}",
                     100.0 * l.seven_det_turn[1] as f64 / q7,
@@ -596,7 +691,8 @@ fn main() -> ExitCode {
         let text = std::fs::read_to_string(path).expect("read --plan-hands file");
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let hand: Vec<String> = line.split('|').map(|s| s.trim().to_string()).collect();
-            println!("== {line}\n{}", libmtg_doomsday::goldfish::plan::plan_for_hand(&deck, &hand, args.cutoff));
+            let goal = args.plan_goal.as_deref().map_or(libmtg_doomsday::goldfish::plan::Goal::Doomsday, libmtg_doomsday::goldfish::plan::Goal::InHand);
+            println!("== {line}\n{}", libmtg_doomsday::goldfish::plan::plan_for_hand(&deck, &hand, args.cutoff, goal));
         }
         return ExitCode::SUCCESS;
     }
@@ -829,4 +925,62 @@ fn print_report(s: &GoldfishStats, cutoff: u32) {
     Chart::new(100, 50, 1.0, cutoff_t as f32)
         .lineplot(&Shape::Lines(&pts))
         .display();
+}
+
+/// `Name=a-b|Name=x,y,z` → per card, the counts to try.
+fn parse_sweep(spec: &str) -> Result<Vec<(String, Vec<i32>)>, String> {
+    let mut axes = Vec::new();
+    for part in spec.split('|') {
+        let (name, counts) = part.split_once('=').ok_or_else(|| format!("bad sweep item {part:?} (want Name=a-b or Name=x,y)"))?;
+        let counts: Vec<i32> = if let Some((a, b)) = counts.split_once('-') {
+            let a: i32 = a.trim().parse().map_err(|_| format!("bad range {counts:?}"))?;
+            let b: i32 = b.trim().parse().map_err(|_| format!("bad range {counts:?}"))?;
+            (a..=b).collect()
+        } else {
+            counts.split(',').map(|c| c.trim().parse().map_err(|_| format!("bad count {c:?}"))).collect::<Result<_, _>>()?
+        };
+        axes.push((name.trim().to_string(), counts));
+    }
+    Ok(axes)
+}
+
+/// `base` with each card in `set` at its count, the deck size restored from `fill`:
+/// extra cards displace `fill` copies in order, missing cards become copies of `fill[0]`.
+fn compose(base: &[(String, i32, String)], set: &[(String, i32)], fill: &[String]) -> Result<Vec<(String, i32, String)>, String> {
+    let mut main: Vec<(String, i32)> = base.iter().filter(|(_, _, b)| b == "main").map(|(n, q, _)| (n.clone(), *q)).collect();
+    let mut delta = 0;
+    for (name, count) in set {
+        match main.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => {
+                delta += count - e.1;
+                e.1 = *count;
+            }
+            None => {
+                delta += count;
+                main.push((name.clone(), *count));
+            }
+        }
+    }
+    if delta > 0 {
+        for f in fill {
+            if delta == 0 {
+                break;
+            }
+            if let Some(e) = main.iter_mut().find(|(n, _)| n == f) {
+                let cut = e.1.min(delta);
+                e.1 -= cut;
+                delta -= cut;
+            }
+        }
+        if delta > 0 {
+            return Err(format!("sweep {set:?}: {delta} cards over with nothing left to cut (--fill)"));
+        }
+    } else if delta < 0 {
+        let f = fill.first().ok_or("sweep removes cards: --fill needed")?;
+        match main.iter_mut().find(|(n, _)| n == f) {
+            Some(e) => e.1 -= delta,
+            None => main.push((f.clone(), -delta)),
+        }
+    }
+    Ok(main.into_iter().filter(|(_, q)| *q > 0).map(|(n, q)| (n, q, "main".to_string())).collect())
 }

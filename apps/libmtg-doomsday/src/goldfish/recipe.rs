@@ -3984,6 +3984,7 @@ mod tests {
                     Step::CastCantrip(i) => format!("Cantrip({})", nm(i)),
                     Step::CrackLed { id, .. } => format!("CrackLed({})", nm(id)),
                     Step::CastDoomsday => "DD".to_string(),
+                    Step::Cast(i) => format!("Cast({})", nm(i)),
                 }).collect()
             })
             .unwrap_or_default()

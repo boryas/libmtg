@@ -16,29 +16,44 @@ use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 
+use super::plan::{self, Goal};
 use super::recipe::{self, CardRole, HeldProtection};
 
 /// What a kept hand must show. `det_by` is the latest turn (1-based) of the guaranteed
 /// no-draw Doomsday; `two_piece` also keeps Doomsday + a ritual with no black source
 /// (gambling on drawing one); `protected` demands the line hold a usable protection piece
-/// (see [`recipe::deterministic_protected_cast`]).
+/// (see [`recipe::deterministic_protected_cast`]); `held` is a card that qualifies by
+/// being in the opening hand (Leyline of the Void begins the game in play); `cast` is a
+/// card in hand that qualifies when a plan casts it by `det_by` (Dauthi Voidwalker);
+/// `doomsday` false drops the Doomsday line itself (`nodd`), leaving the other hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeepRule {
     pub det_by: u32,
     pub two_piece: bool,
     pub protected: bool,
+    pub held: Option<&'static str>,
+    pub cast: Option<&'static str>,
+    pub doomsday: bool,
 }
 
 impl KeepRule {
-    /// `det1`, `det2`, `det1+2p`, `det2+prot`, `det2+2p+prot`.
+    pub const fn det(det_by: u32) -> KeepRule {
+        KeepRule { det_by, two_piece: false, protected: false, held: None, cast: None, doomsday: true }
+    }
+
+    /// `det1`, `det2`, `det1+2p`, `det2+prot`, `det2+2p+prot`, `det1+leyline+voidwalker`,
+    /// `det1+voidwalker+nodd`.
     pub fn parse(spec: &str) -> Option<KeepRule> {
         let mut parts = spec.split('+');
         let det = parts.next()?.strip_prefix("det")?.parse().ok()?;
-        let mut rule = KeepRule { det_by: det, two_piece: false, protected: false };
+        let mut rule = KeepRule::det(det);
         for p in parts {
             match p {
                 "2p" => rule.two_piece = true,
                 "prot" => rule.protected = true,
+                "leyline" => rule.held = Some("Leyline of the Void"),
+                "voidwalker" => rule.cast = Some("Dauthi Voidwalker"),
+                "nodd" => rule.doomsday = false,
                 _ => return None,
             }
         }
@@ -49,8 +64,49 @@ impl KeepRule {
         let mut s = format!("det{}", self.det_by);
         if self.two_piece { s.push_str("+2p"); }
         if self.protected { s.push_str("+prot"); }
+        if self.held.is_some() { s.push_str("+leyline"); }
+        if self.cast.is_some() { s.push_str("+voidwalker"); }
+        if !self.doomsday { s.push_str("+nodd"); }
         s
     }
+
+    /// The guaranteed Doomsday turn the rule asks about, if it asks.
+    fn det_turn(&self, state: &SimState, who: PlayerId) -> Option<u32> {
+        if !self.doomsday {
+            return None;
+        }
+        if self.protected {
+            recipe::deterministic_protected_cast(state, who, self.det_by).map(|(t, _)| t)
+        } else {
+            recipe::deterministic_cast_turn(state, who, self.det_by)
+        }
+    }
+}
+
+/// Which parts of a rule a hand meets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hits {
+    /// Turn of the guaranteed Doomsday (protected if the rule demands it).
+    pub det: Option<u32>,
+    pub two_piece: bool,
+    pub held: bool,
+    /// Turn of the guaranteed cast of the rule's `cast` card.
+    pub cast: Option<u32>,
+}
+
+impl Hits {
+    pub fn any(&self) -> bool {
+        self.det.is_some() || self.two_piece || self.held || self.cast.is_some()
+    }
+}
+
+/// How the hand as it stands satisfies `rule`.
+pub fn hits(state: &SimState, who: PlayerId, rule: KeepRule) -> Hits {
+    let held = rule.held.is_some_and(|n| state.hand_of(who).any(|c| c.catalog_key == n));
+    let det = rule.det_turn(state, who);
+    let two_piece = rule.two_piece && two_piece(state, who);
+    let cast = rule.cast.and_then(|n| plan::plan_goal(state, who, recipe::Spent::default(), rule.det_by, Goal::InHand(n)).map(|p| p.turn));
+    Hits { det, two_piece, held, cast }
 }
 
 /// Doomsday and a ritual in hand, whatever else is there.
@@ -68,12 +124,12 @@ pub fn two_piece(state: &SimState, who: PlayerId) -> bool {
 
 /// Does the hand as it stands satisfy `rule`?
 pub fn qualifies(state: &SimState, who: PlayerId, rule: KeepRule) -> bool {
-    let det = if rule.protected {
-        recipe::deterministic_protected_cast(state, who, rule.det_by).map(|(t, _)| t)
-    } else {
-        recipe::deterministic_cast_turn(state, who, rule.det_by)
-    };
-    det.is_some() || (rule.two_piece && two_piece(state, who))
+    if rule.held.is_some_and(|n| state.hand_of(who).any(|c| c.catalog_key == n)) {
+        return true;
+    }
+    rule.det_turn(state, who).is_some()
+        || (rule.two_piece && two_piece(state, who))
+        || rule.cast.is_some_and(|n| plan::plan_goal(state, who, recipe::Spent::default(), rule.det_by, Goal::InHand(n)).is_some())
 }
 
 /// A scratch copy of `who`'s hand + library in which subsets of the hand can be tried:
@@ -183,16 +239,23 @@ pub fn qualifies_at_size(state: &SimState, who: PlayerId, rule: KeepRule, size: 
 }
 
 /// The cards to bottom when keeping `size` of the seven under `rule`: the complement of
-/// the best qualifying subset, or (no subset qualifies — the forced floor keep) the cards
-/// the line needs least, by role.
+/// the best qualifying subset, or (no subset qualifies) [`forced_bottom`].
 pub fn bottom_for(state: &SimState, who: PlayerId, rule: KeepRule, size: usize) -> Vec<ObjId> {
     let ids: Vec<ObjId> = state.hand_of(who).map(|c| c.id).collect();
     let mut scratch = Scratch::from_state(state, who);
     if let Some(keep) = best_subset(&mut scratch, rule, size) {
         return ids.iter().enumerate().filter(|(i, _)| !keep.contains(i)).map(|(_, &id)| id).collect();
     }
-    // Forced keep: bottom Other first, then blue sources, cantrips, then anything.
+    forced_bottom(state, who, rule, size)
+}
+
+/// The forced keep at `size` when nothing qualifies: bottom the cards the line needs
+/// least, by role — Other first (the rule's `cast` card ranks with the engine cards),
+/// then blue sources, cantrips, then anything.
+pub fn forced_bottom(state: &SimState, who: PlayerId, rule: KeepRule, size: usize) -> Vec<ObjId> {
+    let ids: Vec<ObjId> = state.hand_of(who).map(|c| c.id).collect();
     let rank = |id: ObjId| match recipe::card_role(state, who, id) {
+        CardRole::Other if rule.cast.is_some_and(|n| state.objects.get(&id).is_some_and(|o| o.catalog_key == n)) => 4,
         CardRole::Other => 0,
         CardRole::BlueSource => 1,
         CardRole::Cantrip => 2,
@@ -223,6 +286,17 @@ pub struct Ladder {
     pub seven_two_piece_only: u32,
     /// Of the protected qualifying sevens: pieces held (daze / force / strip), overlapping.
     pub seven_protection: [u32; 3],
+    /// Of the qualifying sevens: how many held the rule's `held` card / cast its `cast`
+    /// card (overlapping with each other and with `seven_det_turn`), and how many
+    /// qualified by that alone.
+    pub seven_held: u32,
+    pub seven_cast: u32,
+    pub seven_held_only: u32,
+    pub seven_cast_only: u32,
+    /// Per size (same order as `p_at`): among sevens with no qualifying keep at that
+    /// size, the chance the forced keep ([`bottom_for`]) qualifies once its turn-1 draw
+    /// is in hand — the extra a floor keep gets on the draw.
+    pub draw_at: Vec<f64>,
 }
 
 impl Ladder {
@@ -255,6 +329,10 @@ pub fn mull_ladder(
     let mut seven_det_turn = [0u32; 4];
     let mut seven_two_piece_only = 0u32;
     let mut seven_protection = [0u32; 3];
+    let (mut seven_held, mut seven_cast, mut seven_held_only, mut seven_cast_only) = (0u32, 0u32, 0u32, 0u32);
+    let mut fails = vec![0u32; sizes.len()];
+    let mut draw_hits = vec![0.0f64; sizes.len()];
+    let on_draw = std::env::var_os("LADDER_NODRAW").is_none();
     // `LADDER_SHOW=n` prints the first n qualifying sevens (and the first n rejected) with
     // the solver's read, for eyeballing a rule.
     let mut show: u32 = std::env::var("LADDER_SHOW").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -265,36 +343,52 @@ pub fn mull_ladder(
         let (hand, library) = pool.split_at(7);
         let mut scratch = Scratch::from_names(&catalog, hand, library);
         let who = PlayerId::Us;
-        if !qualifies(&scratch.state, who, rule) {
+        let h = self::hits(&scratch.state, who, rule);
+        // The first size with no qualifying keep; every smaller size fails too (monotone).
+        let mut first_fail = sizes.len();
+        if !h.any() {
             if show_rejected > 0 {
                 show_rejected -= 1;
                 eprintln!("  MULL  {}", describe(&scratch.state, who, rule));
             }
-            continue; // monotone: no subset qualifies either
-        }
-        if show > 0 {
-            show -= 1;
-            eprintln!("  KEEP  {}", describe(&scratch.state, who, rule));
-        }
-        hits[0] += 1;
-        match recipe::deterministic_cast_turn(&scratch.state, who, rule.det_by) {
-            Some(t) => seven_det_turn[(t as usize).min(3)] += 1,
-            None => seven_two_piece_only += 1,
-        }
-        if rule.protected {
-            if let Some((_, HeldProtection { daze, force, strip })) =
-                recipe::deterministic_protected_cast(&scratch.state, who, rule.det_by)
-            {
-                seven_protection[0] += daze as u32;
-                seven_protection[1] += force as u32;
-                seven_protection[2] += strip as u32;
+            first_fail = 0;
+        } else {
+            if show > 0 {
+                show -= 1;
+                eprintln!("  KEEP  {}", describe(&scratch.state, who, rule));
+            }
+            hits[0] += 1;
+            match h.det {
+                Some(t) => seven_det_turn[(t as usize).min(3)] += 1,
+                None if h.held || h.cast.is_some() => {}
+                None => seven_two_piece_only += 1,
+            }
+            seven_held += h.held as u32;
+            seven_cast += h.cast.is_some() as u32;
+            seven_held_only += (h.held && h.det.is_none() && h.cast.is_none() && !h.two_piece) as u32;
+            seven_cast_only += (h.cast.is_some() && h.det.is_none() && !h.held && !h.two_piece) as u32;
+            if rule.protected {
+                if let Some((_, HeldProtection { daze, force, strip })) =
+                    recipe::deterministic_protected_cast(&scratch.state, who, rule.det_by)
+                {
+                    seven_protection[0] += daze as u32;
+                    seven_protection[1] += force as u32;
+                    seven_protection[2] += strip as u32;
+                }
+            }
+            for (i, &size) in sizes.iter().enumerate().skip(1) {
+                if best_subset(&mut scratch, rule, size).is_some() {
+                    hits[i] += 1;
+                } else {
+                    first_fail = i;
+                    break;
+                }
             }
         }
-        for (i, &size) in sizes.iter().enumerate().skip(1) {
-            if best_subset(&mut scratch, rule, size).is_some() {
-                hits[i] += 1;
-            } else {
-                break; // monotone in size
+        if on_draw {
+            for i in first_fail..sizes.len() {
+                fails[i] += 1;
+                draw_hits[i] += forced_keep_draw(&catalog, &scratch.state, who, rule, sizes[i], hand, library);
             }
         }
     }
@@ -316,7 +410,46 @@ pub fn mull_ladder(
         seven_det_turn,
         seven_two_piece_only,
         seven_protection,
+        seven_held,
+        seven_cast,
+        seven_held_only,
+        seven_cast_only,
+        draw_at: fails.iter().zip(&draw_hits).map(|(&f, &d)| if f > 0 { d / f as f64 } else { 0.0 }).collect(),
     }
+}
+
+/// With no `size`-card keep of `hand` qualifying: the chance the forced keep qualifies
+/// after its turn-1 draw, over the cards left in the library (the bottomed cards are
+/// not drawn).
+fn forced_keep_draw(
+    catalog: &HashMap<String, CardDef>,
+    state: &SimState,
+    who: PlayerId,
+    rule: KeepRule,
+    size: usize,
+    hand: &[String],
+    library: &[String],
+) -> f64 {
+    let bottom = forced_bottom(state, who, rule, size);
+    let ids: Vec<ObjId> = state.hand_of(who).map(|c| c.id).collect();
+    let keep: Vec<String> = ids.iter().zip(hand).filter(|(id, _)| !bottom.contains(id)).map(|(_, n)| n.clone()).collect();
+    let mut scratch = Scratch::from_names(catalog, &keep, library);
+    let mut seen: Vec<(ObjId, usize)> = Vec::new();
+    for c in scratch.state.library_of(who) {
+        match seen.iter_mut().find(|(id, _)| scratch.state.objects[id].catalog_key == c.catalog_key) {
+            Some(e) => e.1 += 1,
+            None => seen.push((c.id, 1)),
+        }
+    }
+    let mut p = 0.0;
+    for (id, k) in seen {
+        scratch.state.rezone(id, Zone::Hand { known: false });
+        if qualifies(&scratch.state, who, rule) {
+            p += k as f64 / library.len() as f64;
+        }
+        scratch.state.rezone(id, Zone::Library);
+    }
+    p
 }
 
 /// Over dealt sevens that pass `select` (a hand-shape filter), replay each `games_per_hand`
@@ -625,7 +758,7 @@ mod tests {
         let deck = turbo_deck();
         let hand = ["Cabal Ritual", "Undercity Sewers", "Dark Ritual", "Personal Tutor", "Daze", "Theorist's Proxy", "Consider"];
         let st = state_with_hand(&deck, &hand);
-        let rule = KeepRule { det_by: 2, two_piece: false, protected: false };
+        let rule = KeepRule::det(2);
         let det = recipe::deterministic_cast_turn(&st, PlayerId::Us, 2);
         assert_eq!(qualifies_at_size(&st, PlayerId::Us, rule, 7), det.is_some());
         assert_eq!(det, None, "Sewers enters tapped: tutor turn 2, Doomsday drawn turn 3");
