@@ -709,6 +709,7 @@ fn short(name: &str) -> String {
         "Lotus Petal" => "Petal".into(),
         "Force of Will" => "FoW".into(),
         "Force of Negation" => "FoN".into(),
+        "Misdirection" => "Misd".into(),
         "Thoughtseize" => "TS".into(),
         "Tamiyo, Inquisitive Student" => "Tamiyo".into(),
         "Thassa's Oracle" => "Oracle".into(),

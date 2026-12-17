@@ -932,7 +932,7 @@ pub struct HeldProtection {
     /// Daze with Island access — the line's own Underground Sea qualifies (tap it for the
     /// cast, bounce it to Daze).
     pub daze: bool,
-    /// Force of Will / Negation plus a blue nonland card to pitch that the line does not
+    /// A [`PITCH_PROTECTION`] card plus a blue nonland card to pitch that the line does not
     /// spend (a tutor line's Personal Tutor is spent).
     pub force: bool,
     /// Thoughtseize / Duress plus a spare `{B}` payable no later than the cast.
@@ -998,9 +998,9 @@ pub fn deterministic_protected_cast(
 
     let daze = count(DAZE) >= 1 && island_access_count(state, who) >= 1;
 
-    let forces = count(FORCE_OF_WILL) + count("Force of Negation");
+    let forces: u32 = PITCH_PROTECTION.iter().map(|n| count(n)).sum();
     let blue_nonland = defs.iter().filter(|d| !d.is_land() && d.is_blue()).count() as u32;
-    // The pitch pool is every blue nonland card minus the Force itself and, on a tutor
+    // The pitch pool is every blue nonland card minus the pitch card itself and, on a tutor
     // line, minus the tutor the line casts.
     let spent_blue = if has_dd { 0 } else { 1 };
     let force = forces >= 1 && blue_nonland >= 2 + spent_blue;
@@ -2052,11 +2052,12 @@ pub fn p_send_by_with_known_top(
 // counter-war against an assumed number of opposing counters (unlike the by-name
 // `DEFAULT_PROTECTION` count, which ignores castability).
 
-/// Reactive protection: Force of Will / Force of Negation (pitch a blue card), Daze (bounce
-/// an Island). Thoughtseize is a proactive strip: an out when digging, never "held".
-const PROT_FOW: &str = "Force of Will";
-const PROT_FON: &str = "Force of Negation";
+/// Cards cast for a pitched blue card on our own turn. Force of Negation is not one: its
+/// free cost is off while we are the active player, which is when Doomsday is cast.
+const PITCH_PROTECTION: [&str; 2] = ["Force of Will", "Misdirection"];
+/// Reactive like the pitch cards, at the cost of bouncing an Island.
 const PROT_DAZE: &str = "Daze";
+/// A proactive strip: an out when digging, never "held".
 const PROT_TS: &str = "Thoughtseize";
 
 /// Protection cards, honoring hypothetical `extra_hand` names (Brainstorm keeps / a known
@@ -2069,7 +2070,7 @@ fn usable_protection_with(state: &SimState, who: PlayerId, extra_hand: &[&str]) 
     let count = |name: &str| names.iter().filter(|k| k.as_str() == name).count() as u32;
     let is_blue = |name: &str| state.catalog.get(name).map_or(false, |d| d.is_blue());
 
-    let fow_like = count(PROT_FOW) + count(PROT_FON);
+    let fow_like: u32 = PITCH_PROTECTION.iter().map(|n| count(n)).sum();
     let blue_cards = names.iter().filter(|n| is_blue(n)).count() as u32;
     // To cast k Forces we exile k blue cards from the same pool that includes the Forces
     // themselves, so the number castable is min(#force, blue_cards / 2).
@@ -2152,7 +2153,7 @@ pub fn p_resolved_send_by_full(
 /// True if `name` is one of our protection pieces (reactive counter or a Thoughtseize
 /// strip) — an "out" when digging toward a protected send.
 fn is_counter(name: &str) -> bool {
-    matches!(name, PROT_FOW | PROT_FON | PROT_DAZE | PROT_TS)
+    PITCH_PROTECTION.contains(&name) || matches!(name, PROT_DAZE | PROT_TS)
 }
 
 /// `P(we hold ≥ assumed usable counters by cutoff)`: 1.0 if already held, else a
@@ -2903,6 +2904,19 @@ mod tests {
 
     /// Boundary: a Daze is the deciding 4th cast ONLY if there's an Island to bounce for its
     /// free cost. Island in play → pop; a lone Swamp (not an Island, no {1}{U}) → one short.
+    #[test]
+    fn pitch_protection_is_what_is_free_on_our_own_turn() {
+        let line = ["Underground Sea", "Dark Ritual", "Doomsday", "Ponder"];
+        let held = |extra: &str| {
+            let mut h = line.to_vec();
+            h.push(extra);
+            deterministic_protected_cast(&hand_state(&h), PlayerId::Us, 1).map(|(t, p)| (t, p.force))
+        };
+        assert_eq!(held("Force of Will"), Some((1, true)));
+        assert_eq!(held("Misdirection"), Some((1, true)));
+        assert_eq!(held("Force of Negation"), None);
+    }
+
     #[test]
     fn daze_self_counter_needs_an_island() {
         let with_island = setup(&["The Fantasticar", "Island"],

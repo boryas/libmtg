@@ -57,7 +57,7 @@ pub use strategy::{DDGoldfishStrategy, DEFAULT_CUTOFF};
 /// combo turn. Counted by name in hand at resolution. Mana-castability weighting
 /// is the documented v2.
 pub const DEFAULT_PROTECTION: &[&str] =
-    &["Force of Will", "Daze", "Force of Negation", "Thoughtseize"];
+    &["Force of Will", "Misdirection", "Daze", "Force of Negation", "Thoughtseize"];
 
 /// Goldfish objective: end the run the instant our Doomsday resolves. Unlike the
 /// pilegen objective it has no side effects (no life accounting) — goldfish reads

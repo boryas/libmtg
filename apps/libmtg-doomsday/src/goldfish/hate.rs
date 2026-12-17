@@ -394,7 +394,7 @@ fn opp_card_value(name: &str) -> u8 {
         DOOMSDAY => 8,
         FANTASTICAR => 7,
         FORCE_OF_WILL => 6,
-        "Force of Negation" => 5,
+        "Force of Negation" | "Misdirection" => 5,
         DAZE => 4,
         THOUGHTSEIZE => 3,
         "Dark Ritual" | "Lotus Petal" | "Lion's Eye Diamond" => 2,

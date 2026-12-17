@@ -833,8 +833,13 @@ impl Strategy for DDGoldfishStrategy {
     /// Stack targets: Force of Will is `Who::Any`, so the default picker may pick our OWN
     /// payoff and counter it ourselves. Prefer an opponent-owned stack spell; self-target
     /// only when nothing opposing is there (the car self-counter that lands the 4th spell).
-    fn choose_targets(&mut self, state: &SimState, _card_id: ObjId,
+    fn choose_targets(&mut self, state: &SimState, card_id: ObjId,
                       legal: &[ObjId], spec: &TargetSpec) -> Vec<ObjId> {
+        // Only a resolving Misdirection is offered itself: the redirected counter then
+        // finds its target gone.
+        if legal.contains(&card_id) {
+            return vec![card_id];
+        }
         if let TargetSpec::ObjectInZone { zone: ZoneId::Stack, .. } = spec {
             let me = state.player_id(self.player_id);
             if let Some(&opp) = legal.iter().find(|&&id| state.stack_item_owner(id) != me) {
