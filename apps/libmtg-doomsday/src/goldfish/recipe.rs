@@ -950,6 +950,22 @@ fn is_black_strip(def: &CardDef) -> bool {
     def.mana_cost().trim() == "B" && def.strips_opponent_on_resolve()
 }
 
+/// The part a card plays in [`deterministic_protected_cast`], if any: cards of one part
+/// are interchangeable there.
+pub(super) fn defence_class(name: &str, def: &CardDef) -> Option<&'static str> {
+    if PITCH_PROTECTION.contains(&name) {
+        Some("pitch")
+    } else if name == DAZE {
+        Some("daze")
+    } else if is_black_strip(def) {
+        Some("strip")
+    } else if def.is_blue() && !def.is_land() {
+        Some("blue")
+    } else {
+        None
+    }
+}
+
 /// Can the line that casts Doomsday on turn `t` also pay a strip's `{B}` by then? Either
 /// `BBBB` is up on the cast turn, or a renewable black source was online a turn earlier
 /// (tapped then, untapped again for the cast). A tutor line's pip-paying land is busy on
@@ -983,51 +999,77 @@ fn strip_payable_on(state: &SimState, who: PlayerId, c: &Caps, has_dd: bool, t: 
 
 /// Earliest turn `≤ max_turn` of a deterministic Doomsday line (see
 /// [`deterministic_cast_turn`]) that also leaves a usable protection piece in hand, with
-/// the pieces. Daze/Force protect the earliest line as is; a strip may push the cast a
-/// turn later (strip turn 1, Doomsday turn 2) and is reported at the first turn it fits.
+/// the pieces. A held piece needs a line that cracks no Lion's Eye Diamond, which would
+/// discard it; a strip may push the cast a turn later (strip turn 1, Doomsday turn 2).
 pub fn deterministic_protected_cast(
     state: &SimState,
     who: PlayerId,
     max_turn: u32,
 ) -> Option<(u32, HeldProtection)> {
-    let t = deterministic_cast_turn(state, who, max_turn)?;
-    let has_dd = state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY);
+    deterministic_protected_cast_spent(state, who, Spent::default(), max_turn)
+}
+
+/// [`deterministic_protected_cast`] after `spent`.
+pub fn deterministic_protected_cast_spent(
+    state: &SimState,
+    who: PlayerId,
+    spent: Spent,
+    max_turn: u32,
+) -> Option<(u32, HeldProtection)> {
+    use super::plan::{plan_goal, Goal, Step};
     let defs: Vec<&CardDef> =
         state.hand_of(who).filter_map(|c| state.catalog.get(&c.catalog_key)).collect();
     let count = |name: &str| state.hand_of(who).filter(|c| c.catalog_key == name).count() as u32;
 
-    let daze = count(DAZE) >= 1 && island_access_count(state, who) >= 1;
-
-    let forces: u32 = PITCH_PROTECTION.iter().map(|n| count(n)).sum();
+    let holds_daze = count(DAZE) >= 1 && island_access_count(state, who) >= 1;
     let blue_nonland = defs.iter().filter(|d| !d.is_land() && d.is_blue()).count() as u32;
-    // The pitch pool is every blue nonland card minus the pitch card itself and, on a tutor
-    // line, minus the tutor the line casts.
-    let spent_blue = if has_dd { 0 } else { 1 };
-    let force = forces >= 1 && blue_nonland >= 2 + spent_blue;
+    let holds_pitch = PITCH_PROTECTION.iter().any(|n| count(n) >= 1) && blue_nonland >= 2;
+    let strip_def = defs.iter().any(|d| is_black_strip(d));
+    if !holds_daze && !holds_pitch && !strip_def {
+        return None;
+    }
 
-    let holds_strip = defs.iter().any(|d| is_black_strip(d));
-    let c = project(state, who);
-    let strip_turn = if holds_strip {
-        (t..=max_turn).find(|&tt| {
-            let line_by_tt = if has_dd {
-                bbb_on_turn(&c, tt, c.pool)
-            } else {
-                deterministic_cast_turn(state, who, tt).is_some()
-            };
-            line_by_tt && strip_payable_on(state, who, &c, has_dd, tt)
-        })
-    } else {
-        None
-    };
+    let held = (holds_daze || holds_pitch)
+        .then(|| plan_goal(state, who, spent, max_turn, Goal::DoomsdayHolding))
+        .flatten();
+    // The pitch pool is every blue nonland card minus the pitch card itself and the blue
+    // spells the line casts.
+    let pitch = holds_pitch && held.as_ref().is_some_and(|p| {
+        let cast = p.steps.iter().filter(|(_, s)| matches!(s, Step::CastTutor(_) | Step::CastCantrip(_))).count() as u32;
+        blue_nonland >= 2 + cast
+    });
+    let held_turn = held.filter(|_| holds_daze || pitch).map(|p| p.turn);
 
-    let turn = if daze || force { Some(t) } else { strip_turn }?;
-    let strip = strip_turn.is_some_and(|s| s <= turn);
-    Some((turn, HeldProtection { daze, force, strip }))
+    let strip_turn = strip_def
+        .then(|| deterministic_cast_turn_spent(state, who, spent, max_turn))
+        .flatten()
+        .and_then(|t| {
+            let has_dd = state.hand_of(who).any(|c| c.catalog_key == DOOMSDAY);
+            let mut c = project(state, who);
+            c.floating_black += spent.floating_black;
+            c.floating_other += spent.floating_other;
+            c.land_drop &= !spent.land_drop_used;
+            // `bbb_on_turn` counts turns from this one, `t` and `tt` from the game's
+            // first.
+            let gone = (state.current_turn as u32).max(1) - 1;
+            (t..=max_turn).find(|&tt| {
+                let line_by_tt = if has_dd {
+                    bbb_on_turn(&c, tt - gone, c.pool)
+                } else {
+                    deterministic_cast_turn_spent(state, who, spent, tt).is_some()
+                };
+                line_by_tt && strip_payable_on(state, who, &c, has_dd, tt - gone)
+            })
+        });
+
+    let turn = [held_turn, strip_turn].into_iter().flatten().min()?;
+    let by = |t: Option<u32>| t.is_some_and(|t| t <= turn);
+    Some((turn, HeldProtection { daze: holds_daze && by(held_turn), force: pitch && by(held_turn), strip: by(strip_turn) }))
 }
 
 /// Islands, or fetches that can find one, in play or hand — what a Daze can bounce once
 /// the line is on the board.
-fn island_access_count(state: &SimState, who: PlayerId) -> u32 {
+pub(super) fn island_access_count(state: &SimState, who: PlayerId) -> u32 {
     let island_access = |d: &CardDef| d.is_island() || fetch_finds(state, who, d, |l| l.is_island());
     let in_play = state
         .permanents_of(who)
@@ -2915,6 +2957,31 @@ mod tests {
         assert_eq!(held("Force of Will"), Some((1, true)));
         assert_eq!(held("Misdirection"), Some((1, true)));
         assert_eq!(held("Force of Negation"), None);
+    }
+
+    /// A discard spell on turn 2 cannot be paid from turn 1's untouched lands.
+    #[test]
+    fn a_strip_is_paid_with_mana_still_to_come() {
+        let turn_two = |fast: &str| {
+            let mut s = hand_state(&["Doomsday", "Polluted Delta", "Thoughtseize", fast]);
+            s.place_card(PlayerId::Us, "Underground Sea", Zone::Battlefield);
+            s.place_card(PlayerId::Us, "Underground Sea", Zone::Library);
+            s.current_turn = 2;
+            deterministic_protected_cast(&s, PlayerId::Us, 2).map(|(t, _)| t)
+        };
+        assert_eq!(turn_two("Dark Ritual"), Some(2));
+        assert_eq!(turn_two("Lotus Petal"), None);
+    }
+
+    /// Cracking Lion's Eye Diamond discards the Force with the rest of the hand.
+    #[test]
+    fn a_line_through_led_holds_no_protection() {
+        let hand = ["Underground Sea", "Lotus Petal", "Personal Tutor", "Lion's Eye Diamond", "Ponder", "Force of Will", "Murktide Regent"];
+        let s = hand_state(&hand);
+        let mut s = s;
+        s.place_card(PlayerId::Us, "Doomsday", Zone::Library);
+        assert!(deterministic_cast_turn(&s, PlayerId::Us, 1).is_some());
+        assert_eq!(deterministic_protected_cast(&s, PlayerId::Us, 1), None);
     }
 
     #[test]

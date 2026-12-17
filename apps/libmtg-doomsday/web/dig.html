@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Keep or dig — Doomsday</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { color-scheme: dark; --bg: #1a1a2e; --panel: #16213e; --well: #111a2e; --rule: #0f3460; --ink: #e0e0e0; --soft: #a3a9bd; --accent: #5dade2; --keep: #6fcf9f; --mull: #e0a070; }
+    body { background: var(--bg); color: var(--ink); font-family: 'Segoe UI', system-ui, sans-serif; padding: 1.1rem 1.5rem 3rem; line-height: 1.45; font-size: 0.92rem; }
+    h1 { font-size: 1.3rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 0.95rem; margin-bottom: 0.5rem; }
+    a { color: var(--accent); }
+    .lede { color: var(--soft); max-width: 62ch; margin-bottom: 1rem; }
+    .soft { color: var(--soft); font-size: 0.84rem; }
+    .layout { display: grid; grid-template-columns: 19rem minmax(0, 1fr); gap: 1.2rem; align-items: start; max-width: 78rem; }
+    @media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } .side { order: 2; } body { padding: 0.9rem 0.8rem 3rem; } }
+    .panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 0.9rem 1rem; margin-bottom: 1rem; }
+    button, select, input, textarea { font: inherit; color: var(--ink); background: var(--well); border: 1px solid #24508a; border-radius: 5px; padding: 0.35rem 0.6rem; }
+    button { cursor: pointer; background: #1b2c50; }
+    button:hover { background: #24508a; }
+    button.on { background: #24608f; border-color: var(--accent); }
+    button.main { background: #24608f; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    textarea { width: 100%; height: 17rem; font-family: ui-monospace, monospace; font-size: 0.8rem; resize: vertical; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    .goal { gap: 0.6rem 1.4rem; }
+    .goal label { display: inline-flex; align-items: center; gap: 0.45rem; }
+    .seg { display: inline-flex; } .seg button { border-radius: 0; } .seg button:first-child { border-radius: 5px 0 0 5px; } .seg button:last-child { border-radius: 0 5px 5px 0; margin-left: -1px; }
+    .counts { display: grid; grid-template-columns: 1fr 3.6rem; gap: 0.3rem 0.6rem; align-items: center; font-size: 0.85rem; }
+    .counts input { width: 100%; padding: 0.15rem 0.3rem; text-align: right; }
+    .hand { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.7rem 0; min-height: 9.3rem; }
+    .card { width: 6.6rem; height: 9.2rem; padding: 0; border-radius: 6px; overflow: hidden; background: var(--well); position: relative; }
+    .card img { width: 100%; height: 100%; object-fit: cover; display: block; position: relative; }
+    .card span { position: absolute; inset: 0; padding: 0.5rem; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 0.8rem; }
+    .card.empty { border-style: dashed; cursor: default; color: var(--soft); }
+    @media (max-width: 860px) { .card { width: calc(25% - 0.35rem); height: auto; aspect-ratio: 63 / 88; } .hand { min-height: 0; } }
+    .picker { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.6rem; }
+    .picker button { font-size: 0.8rem; padding: 0.2rem 0.5rem; }
+    .picker button:disabled { opacity: 0.35; cursor: default; }
+    .verdict { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; margin: 0.7rem 0 0.5rem; }
+    .call { font-size: 1.25rem; font-weight: 600; }
+    .num { font-size: 2.1rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .keep { color: var(--keep); } .mull { color: var(--mull); }
+    .bar { height: 8px; background: var(--well); border-radius: 4px; overflow: hidden; margin: 0.3rem 0; }
+    .bar i { display: block; height: 100%; }
+    .turn { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; padding: 0.5rem 0; border-top: 1px solid var(--rule); }
+    .turn b { width: 4.2rem; }
+    .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.2rem 0.2rem 0.6rem; }
+    .step.draw { background: none; border: 1px dashed #3a5a8a; color: var(--soft); padding-right: 0.6rem; }
+    .step.bad { background: #5a3226; }
+    .step button { border: 0; background: none; padding: 0 0.4rem; color: var(--soft); }
+    .step button:hover { color: var(--ink); }
+    .add { font-size: 0.82rem; padding: 0.15rem 0.5rem; border-style: dashed; background: none; }
+    .outs label { display: inline-flex; gap: 0.35rem; align-items: center; background: var(--well); border-radius: 5px; padding: 0.2rem 0.55rem; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
+    td { padding: 0.3rem 0.5rem 0.3rem 0; border-top: 1px solid var(--rule); vertical-align: top; }
+    td.p { font-variant-numeric: tabular-nums; width: 4rem; }
+    td:last-child { text-align: right; }
+    .err { color: #f0b090; }
+    details summary { cursor: pointer; color: var(--soft); }
+    details p, details li { max-width: 68ch; margin: 0.4rem 0; color: var(--soft); }
+    details ul { padding-left: 1.2rem; }
+    .scroll { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Keep or dig</h1>
+  <p class="lede">Your seven is one card short. Is it better to dig for that card, or to mulligan to a hand that already has everything?</p>
+
+  <div class="panel row goal">
+    <span class="row">Doomsday by <span class="seg" id="turn"><button data-v="1">turn 1</button><button data-v="2">turn 2</button></span></span>
+    <span class="seg" id="draw"><button data-v="0">on the play</button><button data-v="1">on the draw</button></span>
+    <label><input type="checkbox" id="protect"> with protection</label>
+    <label>mulligan down to <select id="floor"><option>6</option><option>5</option><option selected>4</option><option>3</option></select> cards</label>
+  </div>
+
+  <div class="layout">
+    <div class="side panel">
+      <h2>Deck</h2>
+      <div class="seg" id="decktab" style="margin-bottom:0.6rem"><button data-v="list">Decklist</button><button data-v="counts">Just the counts</button></div>
+      <textarea id="deck" spellcheck="false" aria-label="Decklist"></textarea>
+      <div id="counts" class="counts" hidden></div>
+      <p id="decknote" class="soft" style="margin-top:0.5rem"></p>
+    </div>
+
+    <main>
+      <div class="panel">
+        <h2>Hand</h2>
+        <div class="row">
+          <button class="main" id="deal">Deal a near miss</button>
+          <label class="row">missing <select id="missing">
+            <option value="any">anything</option><option value="dd">Doomsday</option><option value="mana">fast mana</option><option value="land">a land</option><option value="protection">protection</option>
+          </select></label>
+          <label class="row"><input type="checkbox" id="look" checked> with a cantrip or cycler</label>
+        </div>
+        <div class="hand" id="hand"></div>
+        <details id="pickbox"><summary>Enter your own hand</summary>
+          <p>Click a card above to take it out, and a name below to put it in. Or paste a hand:</p>
+          <div class="row"><input id="paste" style="flex:1; min-width:12rem" placeholder="doomsday, underground sea, ponder, force of will" aria-label="Paste a hand"><button id="usepaste">Use this hand</button><button id="clear">Clear</button></div>
+          <div class="picker" id="picker"></div>
+        </details>
+        <p id="handnote" class="err"></p>
+      </div>
+
+      <div class="panel" id="result" hidden></div>
+
+      <div class="panel" id="lineedit" hidden>
+        <h2>Your line</h2>
+        <div id="turns"></div>
+        <div id="outs" style="border-top:1px solid var(--rule); padding-top:0.6rem"></div>
+      </div>
+
+      <div class="panel" id="others" hidden></div>
+
+      <details class="panel">
+        <summary>How this is counted</summary>
+        <ul>
+          <li>The dig number is exact probability, not simulation. Every set of cards a look can show you is weighted by how often it comes up, and you make the best choice each time: which card to take, whether to shuffle, what to put back.</li>
+          <li>A hit means Doomsday really can be cast by your turn limit with the lands, colours and mana left after digging. That includes hits that take two cards.</li>
+          <li>Lands, Petals and rituals you draw are used to cast Doomsday. Cantrips you draw are not cast, so the dig number is slightly low.</li>
+          <li>The mulligan number is the chance that one of your next hands has a guaranteed Doomsday, with no help from draws. You would also keep some good gambles and draw out of some bad hands, so it is low too, more so on the draw.</li>
+          <li>Protection means something you can use the turn you cast Doomsday: Force of Will or Misdirection with a blue card to pitch, Daze with an Island, or a Thoughtseize or Duress you can also pay for, that turn or earlier. Force of Negation is not free on your own turn, so it does not count.</li>
+          <li>If your hand already holds protection, the line keeps it and never pitches it away.</li>
+          <li>In a hand of fewer than seven, the cards you bottomed count as shuffled into the library.</li>
+        </ul>
+      </details>
+    </main>
+  </div>
+
+  <script type="module">
+    const SAMPLE = `4 Underground Sea
+4 Polluted Delta
+1 Misty Rainforest
+1 Scalding Tarn
+1 Flooded Strand
+1 Bloodstained Mire
+1 Undercity Sewers
+1 Cavern of Souls
+1 Island
+1 Swamp
+3 Lotus Petal
+1 Lion's Eye Diamond
+4 Dark Ritual
+4 Doomsday
+2 Personal Tutor
+1 Thassa's Oracle
+1 Jace, Wielder of Mysteries
+4 Brainstorm
+4 Ponder
+1 Consider
+4 Flow State
+1 Edge of Autumn
+1 Street Wraith
+2 Murktide Regent
+4 Force of Will
+3 Daze
+4 Thoughtseize`;
+    const FIRST = ['Doomsday', 'Underground Sea', 'Polluted Delta', 'Force of Will', 'Ponder', 'Murktide Regent', 'Thoughtseize'];
+    // The engine's role cards, as the counts form names them; the last one fills up to 60.
+    const COUNTS = [
+      ['Doomsday', 'Doomsday'], ['Personal Tutor', 'Personal Tutor'], ['Lotus Petal', 'Lotus Petal'], ['Dark Ritual', 'Dark Ritual'],
+      ['Cabal Ritual', 'Cabal Ritual'], ["Lion's Eye Diamond", "Lion's Eye Diamond"], ['Ponder', 'One-mana blue cantrips'], ['Flow State', 'Two-mana blue cantrips'],
+      ['Street Wraith', 'Street Wraith'], ['Edge of Autumn', 'Edge of Autumn'], ['Polluted Delta', 'Fetches'], ['Underground Sea', 'Untapped blue-black duals'],
+      ['Undercity Sewers', 'Tapped duals'], ['Island', 'Island'], ['Swamp', 'Swamp'], ['Cavern of Souls', 'Other lands'],
+      ['Force of Will', 'Force of Will, Misdirection'], ['Daze', 'Daze'], ['Thoughtseize', 'Thoughtseize, Duress'], ['Murktide Regent', 'Other blue cards'],
+    ];
+    const FILLER = 'Orcish Bowmasters';
+    const SEES = { Ponder: 'see 3, or shuffle and draw', Brainstorm: 'draw 3, put back 2', Consider: 'see 1, draw 1', 'Flow State': 'see 3, take one', 'Street Wraith': 'draw 1', 'Edge of Autumn': 'draw 1', 'Personal Tutor': 'Doomsday on top' };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const pct = (p) => (100 * p).toFixed(1) + '%';
+    const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, plain: false };
+    try { Object.assign(S, JSON.parse(localStorage.getItem('keep-or-dig') || '{}')); } catch { /* a private window */ }
+    const save = () => { try { localStorage.setItem('keep-or-dig', JSON.stringify(S)); } catch { /* a private window */ } };
+
+    // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
+    // the suggestions. A worker still busy with a question that no longer matters is replaced.
+    class Helper {
+      start() { this.w = new Worker('dig-worker.js', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
+      drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
+    }
+    const quick = new Helper(), scorer = new Helper();
+    const pool = Array.from({ length: Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) }, () => new Helper());
+
+    let D = null;      // the deck's answer: odds, cards, unknown
+    let H = null;      // the hand's answer: outs, playable, lines, guaranteed
+    let turns = [[], []];
+    let edited = false;
+    let ignore = new Set();
+    let now = null;    // the shown line's score: { p, at_least } or { busy }
+    let needed = null;
+    let found = [];    // scored lines, best first
+    let left = 0;
+    let round = 0;     // bumped whenever the question changes; late answers are dropped
+
+    const ask = (more) => ({ deck: S.deck, hand: S.hand, turn: S.turn, protect: S.protect, draw: !!S.draw, ignore: [...ignore], ...more });
+    const flat = (t) => { const out = [...t[0]]; if (S.turn > 1 && t[1].length) out.push({ do: 'pass' }, ...t[1]); return out; };
+    const split = (line) => { const i = line.findIndex((s) => s.do === 'pass'); return i < 0 ? [line, []] : [line.slice(0, i), line.slice(i + 1)]; };
+    const rule = () => S.turn - 1 + (S.protect ? 2 : 0);
+    const sizes = () => { const out = []; for (let s = S.hand.length - 1; s >= S.floor; s--) out.push(s); return out; };
+    const mull = () => 1 - sizes().reduce((miss, s) => miss * (1 - D.odds[rule()][s]), 1);
+
+    async function loadDeck() {
+      const r = await quick.ask('dig_deck_web', ask());
+      if (r.error) { D = null; $('decknote').innerHTML = `<span class="err">${esc(r.error)}</span>`; $('result').hidden = $('lineedit').hidden = $('others').hidden = true; return false; }
+      D = r;
+      const off = r.total === 60 ? '' : ` That is not 60, so check the list.`;
+      $('decknote').innerHTML = `${r.total} cards.${off}` + (r.unknown.length ? ` <span class="err">Counted as blanks, because the calculator does not know them: ${r.unknown.map(esc).join(', ')}.</span>` : '');
+      return true;
+    }
+
+    async function loadHand() {
+      const mine = ++round;
+      scorer.drop(); pool.forEach((w) => w.drop());
+      H = null; now = null; needed = null; found = []; edited = false; turns = [[], []];
+      save(); drawHand();
+      if (!D) return;
+      if (S.hand.length < 4) { $('handnote').textContent = S.hand.length ? 'Pick at least four cards.' : ''; return draw(); }
+      const r = await quick.ask('dig_hand_web', ask());
+      if (mine !== round) return;
+      $('handnote').textContent = r.error || '';
+      if (r.error) return draw();
+      H = r;
+      if (!H.guaranteed) findLines(mine);
+      draw();
+    }
+
+    // Work allowed per line in each pass; the last has no limit.
+    const BUDGETS = [300000, 3000000, 0];
+    async function findLines(mine) {
+      let todo = H.lines;
+      left = todo.length; found = [];
+      for (const budget of BUDGETS) {
+        const queue = [...todo], slow = [];
+        await Promise.all(pool.map(async (w) => {
+          for (let line; mine === round && (line = queue.shift());) {
+            const r = await w.ask('dig_score_web', ask({ line, budget }));
+            if (mine !== round) return;
+            if (r.at_least) { slow.push(line); continue; }
+            left--;
+            if (r.error) { $('handnote').textContent = r.error; continue; }
+            found.push({ line, p: r.p });
+            found.sort((a, b) => b.p - a.p || a.line.length - b.line.length);
+            if (!edited && found[0].line === line) show(line, r, mine);
+            draw();
+          }
+        }));
+        if (mine !== round) return;
+        todo = H.lines.filter((l) => slow.includes(l));
+        if (!todo.length) return;
+        draw();
+      }
+    }
+
+    /// Put `line` in the editor; `known` is its score if there is one.
+    function show(line, known, mine = round) {
+      const [a, b] = split(line);
+      turns = [[...a], [...b]];
+      rescore(mine, known);
+    }
+
+    async function rescore(mine, known) {
+      scorer.drop();
+      const key = JSON.stringify([turns, [...ignore]]);
+      const same = () => mine === round && key === JSON.stringify([turns, [...ignore]]);
+      const line = flat(turns);
+      now = known || { busy: true }; needed = null; draw();
+      const bad = await quick.ask('dig_check_web', ask({ line }));
+      if (!same()) return;
+      now = { ...now, bad: Array.isArray(bad) ? bad : [] }; draw();
+      if (!known) {
+        const r = await scorer.ask('dig_score_web', ask({ line }));
+        if (!same()) return;
+        now = r.error ? { error: r.error } : { ...r, bad: now.bad }; draw();
+      }
+      if (now.p == null || !sizes().length) return;
+      const n = await scorer.ask('dig_needed_web', ask({ line, target: mull(), p: now.p }));
+      if (same() && !n.error) { needed = n; draw(); }
+    }
+    function edit() { edited = true; rescore(round); }
+
+    const label = (s) => ({ land: 'Play ', crack: 'Crack ', cast: H.playable.find(([n]) => n === s.card)?.[1] === 'cycle' ? 'Cycle ' : 'Cast ' }[s.do] + shown(s.card));
+    const shown = (n) => S.plain && n === FILLER ? 'Other card' : S.plain && n === 'Murktide Regent' ? 'Blue card' : n;
+
+    function drawHand() {
+      $('hand').innerHTML = Array.from({ length: 7 }, (_, i) => {
+        const n = S.hand[i];
+        if (!n) return '<div class="card empty"><span>empty</span></div>';
+        const text = shown(n) !== n;
+        return `<button class="card" data-i="${i}" title="Take out ${esc(shown(n))}" style="border-color:var(--rule)"><span>${esc(shown(n))}</span>${text ? '' : `<img alt="${esc(n)}" src="https://api.scryfall.com/cards/named?exact=${encodeURIComponent(n)}&format=image&version=normal" onerror="this.remove()">`}</button>`;
+      }).join('');
+      if (!D) return;
+      $('picker').innerHTML = D.cards.map((c) => {
+        const free = c.count - S.hand.filter((h) => h === c.name).length;
+        return `<button data-n="${esc(c.name)}" ${free < 1 || S.hand.length > 6 ? 'disabled' : ''}>${esc(shown(c.name))} <span class="soft">${free}</span></button>`;
+      }).join('');
+    }
+
+    function draw() {
+      $('result').hidden = !H; $('lineedit').hidden = $('others').hidden = !H || !!H.guaranteed;
+      if (!H) return;
+      const goal = `Doomsday by turn ${S.turn}${S.protect ? ' with protection' : ''}`;
+      const ladder = sizes();
+      const m = ladder.length ? mull() : null;
+      const steps = ladder.map((s) => `${s} cards: ${pct(D.odds[rule()][s])}`).join(' · ');
+      if (H.guaranteed) {
+        $('result').innerHTML = `<p class="call keep">Keep. ${goal} is guaranteed.</p><p class="soft" style="margin-top:0.4rem">${H.guaranteed.split('\n').map(esc).join('<br>')}</p>` + (m == null ? '' : `<p class="soft" style="margin-top:0.5rem">A mulligan would get there ${pct(m)} of the time.</p>`);
+        return;
+      }
+      const p = now?.p;
+      let call = 'Working out the dig…', cls = '';
+      // A suggestion can still be beaten by a line not scored yet, so a mulligan waits.
+      if (p != null && m != null && left && !edited && p < m + 0.03) call = 'Looking for a better line…';
+      else if (p != null && m != null) {
+        const gap = p - m;
+        if (Math.abs(gap) < 0.03) { call = 'Close. Let the matchup decide.'; }
+        else if (gap > 0) { call = `Keep and dig, by ${(100 * gap).toFixed(0)} points`; cls = 'keep'; }
+        else { call = `Mulligan, by ${(-100 * gap).toFixed(0)} points`; cls = 'mull'; }
+      } else if (p != null) call = 'No mulligan left to compare with';
+      const outs = (n) => `${n} ${n === 1 ? 'out' : 'outs'}`;
+      const even = needed && m != null && p > 0 ? `This line is worth about ${needed.worth == null ? 'more than 30 outs' : outs(needed.worth)}. ` + (needed.needed == null ? 'No number of outs would make it match the mulligan.' : `Matching the mulligan takes ${needed.needed}.`) : '';
+      $('result').innerHTML = `<p class="call ${cls}">${call}</p>
+        <div class="verdict">
+          <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div></div>
+          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">${steps}</div></div>
+        </div>
+        ${even ? `<p>${even}</p>` : ''}
+        ${now?.error ? `<p class="err">${esc(now.error)}</p>` : ''}
+        ${now?.busy ? `<p class="soft">Scoring this line. With two cantrips and no protection in hand it can take a minute.</p>` : ''}
+        ${S.protect && H.secured ? `<p class="soft">You hold on to ${H.secured.map(esc).join(' and ')} the whole way.</p>` : ''}
+        ${S.protect && !H.secured ? `<p class="soft">This hand has no protection that is sure to work, so a hit has to find or cast some too.</p>` : ''}`;
+      drawLine(); drawOthers();
+    }
+
+    function drawLine() {
+      const bad = now?.bad || [];
+      const used = flat(turns).filter((s) => s.do !== 'crack' && s.card).map((s) => s.card);
+      const spare = [...H.playable];
+      for (const c of used) { const i = spare.findIndex(([n]) => n === c); if (i >= 0) spare.splice(i, 1); }
+      const uniq = spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i);
+      const cracked = flat(turns).filter((s) => s.do === 'crack').map((s) => s.card);
+      let at = 0;
+      $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
+        if (k === 1 && t.length) at++;
+        const chips = t.map((s, i) => {
+          const why = bad[at++];
+          const see = s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
+          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${i ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
+        }).join('');
+        const held = turns.slice(0, k + 1).flat().filter((s) => s.do === 'land' && H.playable.some(([n, kind]) => n === s.card && kind === 'fetch')).map((s) => s.card);
+        for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
+        const adds = [...held.map((n) => [n, 'crack']), ...uniq].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${esc(shown(n))}</button>`).join('');
+        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? '<span class="step draw">Draw for the turn</span>' : ''}${chips}${adds}</div>`;
+      }).join('') + `<p class="soft" style="padding:0.2rem 0 0.6rem">The rest is automatic: as soon as Doomsday can be cast, it is, with whatever land, Petal and rituals you have.</p>`;
+      const total = D.total - S.hand.length;
+      $('outs').innerHTML = H.outs.length
+        ? `<div class="row outs"><span>Looking for</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}</div><p class="soft" style="margin-top:0.4rem">Any one of these would complete the hand, out of ${total} cards left. Mana or turns spent digging can put some out of reach, and the line’s number allows for that. Untick a card to stop counting it.</p>`
+        : `<p class="soft">No single card finishes this hand, so a hit needs at least two.</p>`;
+    }
+
+    const words = (line) => split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw';
+    function drawOthers() {
+      const rows = found.slice(0, 6);
+      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : '';
+      $('others').innerHTML = `<h2>Best lines for this hand</h2><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
+    }
+
+    function drawDeck() {
+      for (const b of $('decktab').children) b.classList.toggle('on', b.dataset.v === S.tab);
+      $('deck').hidden = S.tab !== 'list'; $('counts').hidden = S.tab === 'list';
+      $('deck').value = S.deck;
+      if (S.tab !== 'counts' || !D) return;
+      const have = {};
+      for (const c of D.cards) have[c.role] = (have[c.role] || 0) + c.count;
+      $('counts').innerHTML = COUNTS.map(([role, name]) => `<label for="c-${role}">${name}</label><input id="c-${role}" data-role="${esc(role)}" type="number" min="0" max="40" value="${have[role] || 0}">`).join('') + `<span>Everything else</span><span style="text-align:right" id="rest">${have[FILLER] || 0}</span>`;
+    }
+
+    async function fromCounts() {
+      const n = {};
+      for (const i of $('counts').querySelectorAll('input')) n[i.dataset.role] = Math.max(0, Math.floor(+i.value || 0));
+      const sum = Object.values(n).reduce((a, b) => a + b, 0);
+      if (sum > 60) { $('decknote').innerHTML = `<span class="err">That is ${sum} cards, over 60.</span>`; return; }
+      n[FILLER] = 60 - sum;
+      $('rest').textContent = n[FILLER];
+      const role = Object.fromEntries((D?.cards || []).map((c) => [c.name, c.role]));
+      const hand = S.hand.map((h) => role[h] || h);
+      S.deck = Object.entries(n).filter(([, k]) => k).map(([c, k]) => `${k} ${c}`).join('\n'); S.plain = true; S.hand = hand.filter((h, i) => hand.slice(0, i + 1).filter((x) => x === h).length <= (n[h] || 0));
+      ignore.clear();
+      if (await loadDeck()) loadHand();
+    }
+
+    function drawGoal() {
+      for (const id of ['turn', 'draw']) for (const b of $(id).children) b.classList.toggle('on', +b.dataset.v === +S[id]);
+      $('protect').checked = S.protect; $('floor').value = S.floor;
+      $('missing').querySelector('[value=protection]').disabled = !S.protect;
+      if (!S.protect && $('missing').value === 'protection') $('missing').value = 'any';
+    }
+
+    async function deal() {
+      if (!D) return;
+      $('deal').disabled = true; $('handnote').textContent = '';
+      const r = await quick.ask('dig_deal_web', ask({ hand: [], missing: $('missing').value, look: $('look').checked }));
+      $('deal').disabled = false;
+      if (r.error) { $('handnote').textContent = r.error; return; }
+      const order = Object.fromEntries(D.cards.map((c, i) => [c.name, i]));
+      S.hand = r.hand.sort((a, b) => order[a] - order[b]); ignore.clear(); loadHand();
+    }
+
+    function usePaste() {
+      const names = D?.cards.map((c) => c.name) || [];
+      // Names with commas in them (Jace, Tamiyo) are matched before the text is cut up.
+      let text = $('paste').value.toLowerCase().replace(/’/g, "'"); const hand = [];
+      for (const n of names.filter((x) => x.includes(','))) { const l = n.toLowerCase(); while (text.includes(l)) { hand.push(n); text = text.replace(l, ''); } }
+      const bad = [];
+      for (let part of text.split(/[|,\n]/).map((s) => s.trim()).filter(Boolean)) {
+        const m = /^(\d)x?\s+(.*)$/.exec(part); const k = m ? +m[1] : 1; if (m) part = m[2];
+        const hit = names.filter((n) => n.toLowerCase() === part); const near = hit.length ? hit : names.filter((n) => n.toLowerCase().includes(part));
+        if (near.length === 1) for (let i = 0; i < k; i++) hand.push(near[0]); else bad.push(near.length ? `“${part}” could be ${near.join(' or ')}` : `“${part}” is not in the deck`);
+      }
+      if (bad.length) { $('handnote').textContent = bad.join('. ') + '.'; return; }
+      if (hand.length > 7) { $('handnote').textContent = `That is ${hand.length} cards.`; return; }
+      S.hand = hand; ignore.clear(); loadHand();
+    }
+
+    for (const id of ['turn', 'draw']) $(id).onclick = (e) => { if (e.target.dataset.v == null) return; S[id] = +e.target.dataset.v; drawGoal(); loadHand(); };
+    $('protect').onchange = () => { S.protect = $('protect').checked; drawGoal(); loadHand(); };
+    $('floor').onchange = () => { S.floor = +$('floor').value; save(); if (H) { draw(); if (now?.p != null) rescore(round, now); } };
+    $('decktab').onclick = (e) => { if (!e.target.dataset.v) return; S.tab = e.target.dataset.v; save(); drawDeck(); };
+    let typing;
+    $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
+    $('counts').onchange = fromCounts;
+    $('deal').onclick = deal;
+    $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
+    $('clear').onclick = () => { S.hand = []; ignore.clear(); loadHand(); };
+    $('hand').onclick = (e) => { const c = e.target.closest('[data-i]'); if (!c) return; S.hand = S.hand.filter((_, i) => i !== +c.dataset.i); $('pickbox').open = true; ignore.clear(); loadHand(); };
+    $('picker').onclick = (e) => { const b = e.target.closest('[data-n]'); if (!b || b.disabled) return; S.hand = [...S.hand, b.dataset.n]; ignore.clear(); loadHand(); };
+    $('turns').onclick = (e) => {
+      const d = e.target.closest('button')?.dataset; if (!d) return;
+      if (d.x) { const [k, i] = d.x.split(',').map(Number); const [s] = turns[k].splice(i, 1); if (s.do === 'land') { for (const t of turns) { const j = t.findIndex((x) => x.do === 'crack' && x.card === s.card); if (j >= 0) { t.splice(j, 1); break; } } } }
+      else if (d.up) { const [k, i] = d.up.split(',').map(Number); const t = turns[k]; [t[i - 1], t[i]] = [t[i], t[i - 1]]; }
+      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle') t.push({ do: 'cast', card }); }
+      edit();
+    };
+    $('outs').onchange = (e) => {
+      const n = e.target.dataset.out; if (!n) return;
+      e.target.checked ? ignore.delete(n) : ignore.add(n);
+      const mine = ++round, keep = edited;
+      pool.forEach((w) => w.drop()); if (keep) rescore(mine);
+      findLines(mine);
+    };
+    $('others').onclick = (e) => { const i = e.target.dataset.use; if (i == null) return; edited = true; show(found[i].line, { p: found[i].p, at_least: false }); };
+
+    drawGoal(); drawDeck(); drawHand();
+    if (await loadDeck()) { drawDeck(); loadHand(); }
+  </script>
+</body>
+</html>

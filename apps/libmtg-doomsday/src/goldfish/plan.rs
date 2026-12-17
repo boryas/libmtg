@@ -80,11 +80,13 @@ pub struct Plan {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Goal<'n> {
     Doomsday,
+    /// Doomsday with the rest of the hand kept: no Lion's Eye Diamond is cracked.
+    DoomsdayHolding,
     InHand(&'n str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Role {
+pub(super) enum Role {
     Doomsday,
     Ritual { generic: u32 },
     Petal,
@@ -98,13 +100,13 @@ enum Role {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct LandInfo {
-    black: bool,
-    blue: bool,
+pub(super) struct LandInfo {
+    pub(super) black: bool,
+    pub(super) blue: bool,
     /// Makes mana of some kind (a generic pip's worth) — Cavern of Souls.
-    any: bool,
-    enters_tapped: bool,
-    fetch: bool,
+    pub(super) any: bool,
+    pub(super) enters_tapped: bool,
+    pub(super) fetch: bool,
 }
 
 impl LandInfo {
@@ -168,7 +170,7 @@ fn land_info(state: &SimState, who: PlayerId, def: &libmtg_engine::CardDef) -> L
     }
 }
 
-fn role_of(state: &SimState, who: PlayerId, id: ObjId) -> Role {
+pub(super) fn role_of(state: &SimState, who: PlayerId, id: ObjId) -> Role {
     let Some(def) = card_def(state, id) else { return Role::Other };
     let name = state.objects.get(&id).map_or("", |o| o.catalog_key.as_str());
     if name == DOOMSDAY {
@@ -849,14 +851,18 @@ fn tap_color(info: LandInfo) -> Option<Color> {
 /// The earliest plan casting `goal` by `max_turn`, after `spent` (see
 /// [`recipe::Spent`]) has been charged to this turn.
 pub fn plan_goal(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32, goal: Goal) -> Option<Plan> {
-    let f = Facts::read(state, who, spent);
+    let mut f = Facts::read(state, who, spent);
+    if goal == Goal::DoomsdayHolding {
+        f.hand.iter_mut().filter(|(_, r)| *r == Role::Led).for_each(|(_, r)| *r = Role::Other);
+        f.led_in_play = None;
+    }
     if std::env::var_os("PLAN_DEBUG").is_some() {
         let hand: Vec<String> = f.hand.iter().map(|&(id, r)| format!("{}={:?}", state.objects.get(&id).map_or("?", |o| o.catalog_key.as_str()), r)).collect();
         eprintln!("facts: now={} drop={} floating={:?} in_play={} known_top={:?} dd_lib={} acquirable={:?} bound(now)={} hand=[{}]", f.now, f.land_drop_now, f.floating, f.in_play.len(), f.known_top_dd, f.dd_in_library, f.acquirable_by(), f.mana_bound(f.now), hand.join(", "));
     }
     // The goal step and the mana it needs: (black pips, other pips, open requirements).
     let (first, card, pips): (u32, Option<ObjId>, Vec<Option<Color>>) = match goal {
-        Goal::Doomsday => (f.acquirable_by()?, None, vec![Some(Color::Black); 3]),
+        Goal::Doomsday | Goal::DoomsdayHolding => (f.acquirable_by()?, None, vec![Some(Color::Black); 3]),
         Goal::InHand(name) => {
             let id = state.hand_of(who).find(|c| c.catalog_key == name)?.id;
             let cost = card_def(state, id)?.mana_cost();

@@ -36,6 +36,7 @@ pub mod ladder;
 pub mod oracle;
 pub mod plan;
 pub mod prob;
+pub mod hand_table;
 pub mod t1ladder;
 
 mod learned_gen;

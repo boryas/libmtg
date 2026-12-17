@@ -13,6 +13,8 @@ use libmtg_engine::{CardDef, Color, DigShape, ObjId, PlayerId, PlayerState, SimS
 use super::plan;
 use super::recipe::{self, CardRole, Spent};
 
+pub mod dig;
+
 type Class = u8;
 const BLANK: Class = 0;
 const LOCAL: Class = u8::MAX;
@@ -107,10 +109,31 @@ pub struct Prob {
     /// Positions expanded past this count are valued 0 (`PROB_BUDGET`, 0 = none).
     budget: u64,
     pub over_budget: bool,
+    /// What a leaf must satisfy.
+    hit: dig::Hit,
+    /// Whether Doomsday is castable at all, by the position less its defence-only cards:
+    /// the cheap half of [`dig::Hit::Protected`].
+    cast_memo: HashMap<u64, bool>,
+    /// Classes that are no part of casting Doomsday.
+    defence_only: Vec<Class>,
+    /// Library cards [`dig::Hit::Find`] looks for.
+    wanted: std::collections::HashSet<ObjId>,
+    /// Hand cards never put back: what [`dig::Hit::Holding`] holds.
+    reserved: Vec<ObjId>,
+    /// A discard spell has been cast by the line.
+    stripped: bool,
+    /// The moves to make, in order, and the next one's index; without a line every
+    /// choice is maximized over.
+    line: Option<Vec<dig::Step>>,
+    at: usize,
 }
 
 impl Prob {
     pub fn new(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], cutoff: u32) -> Prob {
+        Prob::for_hit(catalog, hand, library, cutoff, dig::Hit::Cast)
+    }
+
+    fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], cutoff: u32, hit: dig::Hit) -> Prob {
         let mut state = SimState::new(PlayerState::new("us"), PlayerState::new("opp"));
         for n in hand.iter().chain(library.iter()) {
             if let Some(d) = catalog.get(n) {
@@ -146,6 +169,20 @@ impl Prob {
             key_ns: 0,
             budget: std::env::var("PROB_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             over_budget: false,
+            wanted: match &hit {
+                dig::Hit::Find(names) => lib_ids.iter().zip(library).filter(|(_, n)| names.contains(n)).map(|(&id, _)| id).collect(),
+                _ => Default::default(),
+            },
+            reserved: match &hit {
+                dig::Hit::Holding(names) => names.iter().filter_map(|n| hand.iter().position(|h| h == n)).map(|i| hand_ids[i]).collect(),
+                _ => Vec::new(),
+            },
+            hit,
+            cast_memo: HashMap::new(),
+            defence_only: Vec::new(),
+            stripped: false,
+            line: None,
+            at: 0,
         };
         for &id in hand_ids.iter().chain(lib_ids.iter()) {
             let c = p.classify(id);
@@ -173,10 +210,16 @@ impl Prob {
         let Some(def) = self.def(id) else { return BLANK };
         let f = Facts::of(&self.state, self.who, def);
         let relevant = recipe::card_role(&self.state, self.who, id) != CardRole::Other || f.any_mana || f.look() || f.petal;
-        if !relevant {
+        let defends = if self.hit == dig::Hit::Protected { recipe::defence_class(self.name(id), def) } else { None };
+        let wanted = self.wanted.contains(&id);
+        if !relevant && defends.is_none() && !wanted {
             return BLANK;
         }
-        let key = if f.is_land {
+        let key = if wanted {
+            format!("wanted:{}", self.name(id))
+        } else if let (Some(d), false) = (defends, relevant) {
+            d.to_string()
+        } else if f.is_land {
             format!("land:{}{}{}{}", u8::from(f.black), u8::from(f.blue), u8::from(f.enters_tapped), u8::from(f.fetch))
         } else {
             self.name(id).to_string()
@@ -185,6 +228,9 @@ impl Prob {
             return i as Class;
         }
         assert!(self.names.len() < SEP as usize);
+        if !relevant && !wanted {
+            self.defence_only.push(self.names.len() as Class);
+        }
         self.names.push(key);
         self.facts.push(f);
         self.lib.push(Vec::new());
@@ -290,7 +336,7 @@ impl Prob {
         let mut looks: Vec<u8> = self.looks.iter().filter(|id| self.hand.contains(id)).map(|&id| self.class(id)).collect();
         looks.sort_unstable();
         k.extend(looks);
-        k.extend([SEP, self.spent.floating_black as u8, self.spent.floating_other as u8, self.spent.land_drop_used as u8, self.turn as u8, (self.looked > 0) as u8, SEP]);
+        k.extend([SEP, self.spent.floating_black as u8, self.spent.floating_other as u8, self.spent.land_drop_used as u8, self.turn as u8, (self.looked > 0) as u8, self.stripped as u8, SEP]);
         let mut bf: Vec<(u8, u8)> = self.state.permanents_of(self.who).map(|p| (self.class(p.id), u8::from(p.bf().is_some_and(|b| b.tapped)))).collect();
         bf.sort_unstable();
         for (c, t) in bf {
@@ -306,19 +352,43 @@ impl Prob {
         let mut k = self.position_key();
         k.push(SEP);
         k.extend(self.lib.iter().map(|v| v.len() as u8));
+        if self.line.is_some() {
+            k.extend([SEP, self.at as u8]);
+        }
         k
     }
 
     fn casts_by_cutoff(&mut self) -> bool {
-        let k = hash(&self.det_key());
+        let position = self.det_key();
+        let k = hash(&position);
         if let Some(&v) = self.det_memo.get(&k) {
             return v;
         }
         self.det_checks += 1;
-        let t = std::time::Instant::now();
-        let v = plan::plan_spent(&self.state, self.who, self.spent, self.cutoff).is_some();
-        self.det_ns += t.elapsed().as_nanos();
+        let t = clock();
+        let v = self.castable(position) && self.leaf_hits();
+        self.det_ns += nanos(t);
         self.det_memo.insert(k, v);
+        v
+    }
+
+    /// False only where [`Prob::leaf_hits`] is false. `position` is [`Prob::det_key`].
+    fn castable(&mut self, mut position: Vec<u8>) -> bool {
+        if self.hit != dig::Hit::Protected {
+            return true;
+        }
+        let hand = position.iter().position(|&b| b == SEP).expect("hand section");
+        let mut i = 0;
+        position.retain(|c| {
+            i += 1;
+            i > hand || !self.defence_only.contains(c)
+        });
+        let k = hash(&position);
+        if let Some(&v) = self.cast_memo.get(&k) {
+            return v;
+        }
+        let v = plan::plan_spent(&self.state, self.who, self.spent, self.cutoff).is_some();
+        self.cast_memo.insert(k, v);
         v
     }
 
@@ -454,9 +524,9 @@ impl Prob {
 
     fn value(&mut self) -> f64 {
         self.nodes += 1;
-        let t = std::time::Instant::now();
+        let t = clock();
         let key = hash(&self.key());
-        self.key_ns += t.elapsed().as_nanos();
+        self.key_ns += nanos(t);
         if let Some(&v) = self.memo.get(&key) {
             return v;
         }
@@ -464,9 +534,14 @@ impl Prob {
             self.memo.insert(key, 1.0);
             return 1.0;
         }
-        if self.budget > 0 && self.nodes > self.budget {
+        if self.budget > 0 && self.nodes + PLAN_WEIGHT * self.det_checks > self.budget {
             self.over_budget = true;
             return 0.0;
+        }
+        if self.line.is_some() {
+            let v = self.follow();
+            self.memo.insert(key, v);
+            return v;
         }
         let looks: Vec<ObjId> = self.looks.iter().copied().filter(|id| self.hand.contains(id)).collect();
         // A costless, choiceless draw from an unknown top is never worse taken first
@@ -645,7 +720,7 @@ impl Prob {
         if acquire >= 3 {
             let mana: Vec<Class> = rest.iter().copied().filter(|&c| {
                 let f = self.cf(c);
-                f.any_mana || f.petal || self.names[c as usize] == DOOMSDAY || recipe::is_black_ritual(self.lib[c as usize].first().and_then(|&id| self.def(id)).expect("def"))
+                f.any_mana || f.petal || self.names[c as usize] == DOOMSDAY || self.hit == dig::Hit::Protected || recipe::is_black_ritual(self.lib[c as usize].first().and_then(|&id| self.def(id)).expect("def"))
             }).collect();
             for (i, &a) in mana.iter().enumerate() {
                 for (j, &b) in mana[i..].iter().enumerate() {
@@ -1068,7 +1143,7 @@ impl Prob {
 
     fn cantrip_value(&mut self, card: ObjId, f: &Facts, shape: DigShape) -> f64 {
         let mut best = 0.0f64;
-        for pays in self.pay_options(&f.mana_cost) {
+        for pays in self.payments(&f.mana_cost) {
             // A payment that shuffles must come before the cast (the cantrip's own
             // sight is over the shuffled library).
             let v = self.with_payment(&pays, |p| {
@@ -1088,7 +1163,7 @@ impl Prob {
     fn tutor_value(&mut self, card: ObjId, f: &Facts) -> f64 {
         let Some(dd_class) = self.names.iter().position(|n| n == DOOMSDAY) else { return 0.0 };
         let mut best = 0.0f64;
-        for pays in self.pay_options(&f.mana_cost) {
+        for pays in self.payments(&f.mana_cost) {
             let v = self.with_payment(&pays, |p| {
                 let Some(dd) = p.lib[dd_class].pop() else { return 0.0 };
                 p.to_graveyard(card);
@@ -1151,7 +1226,7 @@ impl Prob {
                     let mut best = 0.0f64;
                     for i in 0..seen.len() {
                         let others: Vec<ObjId> = seen.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, &id)| id).collect();
-                        let orders: Vec<Vec<ObjId>> = if others.len() == 2 && o.class(others[0]) != o.class(others[1]) { vec![others.clone(), vec![others[1], others[0]]] } else { vec![others] };
+                        let orders: Vec<Vec<ObjId>> = if o.no_more_draws() { vec![Vec::new()] } else if others.len() == 2 && o.class(others[0]) != o.class(others[1]) { vec![others.clone(), vec![others[1], others[0]]] } else { vec![others] };
                         for order in orders {
                             o.to_hand(seen[i]);
                             let saved = std::mem::replace(&mut o.top, order);
@@ -1212,7 +1287,8 @@ impl Prob {
     /// enumerated by class, and the order of the put-backs (a later draw returns the
     /// top one first).
     fn put_back_best(&mut self, k: usize) -> f64 {
-        let hand = self.hand.clone();
+        let hand: Vec<ObjId> = self.hand.iter().copied().filter(|id| !self.reserved.contains(id)).collect();
+        let last = self.no_more_draws();
         let junk: Vec<ObjId> = hand.iter().copied().filter(|&id| self.class(id) == BLANK).collect();
         let rest: Vec<ObjId> = hand.iter().copied().filter(|&id| self.class(id) != BLANK).collect();
         if junk.len() >= k {
@@ -1234,12 +1310,12 @@ impl Prob {
             let mut a = junk.clone();
             a.extend(picked.iter().copied());
             orders.push(a);
-            if !junk.is_empty() {
+            if !last && !junk.is_empty() {
                 let mut b = picked.clone();
                 b.extend(junk.iter().copied());
                 orders.push(b);
             }
-            if picked.len() == 2 && self.class(picked[0]) != self.class(picked[1]) {
+            if !last && picked.len() == 2 && self.class(picked[0]) != self.class(picked[1]) {
                 let mut c = junk.clone();
                 c.push(picked[1]);
                 c.push(picked[0]);
@@ -1259,7 +1335,8 @@ impl Prob {
         for &id in back {
             self.to_library(id);
         }
-        let saved = std::mem::replace(&mut self.top, back.to_vec());
+        let top = if self.no_more_draws() { Vec::new() } else { back.to_vec() };
+        let saved = std::mem::replace(&mut self.top, top);
         let v = self.value();
         self.top = saved;
         for &id in back {
@@ -1296,6 +1373,18 @@ enum Undo {
     CrackTap { fetch: ObjId, target: ObjId, shuffled: Vec<ObjId> },
     PlayCrackTap { fetch: ObjId, target: ObjId, shuffled: Vec<ObjId> },
     Petal(ObjId),
+}
+
+/// Positions a planner call costs as much as, for the budget.
+const PLAN_WEIGHT: u64 = 10;
+
+/// `Instant` panics on wasm, where the timings are not reported.
+fn clock() -> Option<std::time::Instant> {
+    (!cfg!(target_arch = "wasm32")).then(std::time::Instant::now)
+}
+
+fn nanos(t: Option<std::time::Instant>) -> u128 {
+    t.map_or(0, |t| t.elapsed().as_nanos())
 }
 
 /// FNV-1a over the key bytes.

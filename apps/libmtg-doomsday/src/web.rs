@@ -8,6 +8,8 @@
 //!   (`run_scenario` / `encode_snapshot` / `decode_snapshot`).
 //! - **goldfish** (`dd-goldfish.html`) — Monte-Carlo a pasted decklist
 //!   (`run_goldfish_web` / `run_goldfish_asap_web` / `missing_cards_web`).
+//! - **keep or dig** (`dig.html`) — a hand's dig lines against the deck's mulligan
+//!   ladder (`dig_*_web`, JSON in and out).
 //!
 //! The whole module is gated to `target_arch = "wasm32"`; it is absent on native
 //! targets, where the `dd-goldfish` CLI bin is the entry point instead.
@@ -331,4 +333,188 @@ pub fn keep_suggestion_web(hand_str: &str, play_draw: &str, keep_size: u32) -> S
         .collect();
     let refs: Vec<&str> = hand.iter().map(|s| s.as_str()).collect();
     serde_json::to_string(&keep_suggestion(&refs, on_play, keep_size as usize)).unwrap()
+}
+
+// ── keep or dig (dig.html) ──────────────────────────────────────────────────
+
+#[cfg(target_arch = "wasm32")]
+mod dig_web {
+    use super::*;
+    use crate::goldfish::hand_table::{roles, HandTable, ROLES};
+    use crate::goldfish::prob::dig::{outs_needed, Hit, Question, Scorer, Step};
+    use libmtg_engine::CardDef;
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+    use std::cell::{OnceCell, RefCell};
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CATALOG: HashMap<String, CardDef> = build_catalog();
+        static TABLE: OnceCell<HandTable> = const { OnceCell::new() };
+        /// The last hand scored, by everything its scorer depends on.
+        static SCORER: RefCell<Option<(String, Scorer)>> = const { RefCell::new(None) };
+    }
+
+    /// Stands in for a card the engine does not know.
+    const UNKNOWN: &str = "Orcish Bowmasters";
+
+    #[derive(Deserialize)]
+    struct Ask {
+        deck: String,
+        #[serde(default)]
+        hand: Vec<String>,
+        turn: u32,
+        protect: bool,
+        draw: bool,
+        #[serde(default)]
+        line: Vec<Step>,
+        /// Library cards that do not count as outs.
+        #[serde(default)]
+        ignore: Vec<String>,
+        #[serde(default)]
+        budget: u64,
+        #[serde(default)]
+        target: f64,
+        #[serde(default)]
+        p: f64,
+        /// What a dealt hand lacks: `dd`, `mana`, `land`, `protection`, or anything.
+        #[serde(default)]
+        missing: String,
+        /// A dealt hand has something to look with.
+        #[serde(default)]
+        look: bool,
+    }
+
+    type Deck = Vec<(String, i32, String)>;
+
+    fn main_deck(text: &str) -> Deck {
+        Decklist::parse_text(text).to_engine_deck().into_iter().filter(|(_, q, b)| b == "main" && *q > 0).collect()
+    }
+
+    fn known(catalog: &HashMap<String, CardDef>, name: &str) -> String {
+        if catalog.contains_key(name) { name.to_string() } else { UNKNOWN.to_string() }
+    }
+
+    fn with_question<R>(ask: &Ask, f: impl FnOnce(&Question) -> R) -> Result<R, String> {
+        CATALOG.with(|catalog| {
+            let deck = main_deck(&ask.deck);
+            for (i, c) in ask.hand.iter().enumerate() {
+                let held = ask.hand[..=i].iter().filter(|h| *h == c).count() as i32;
+                let copies: i32 = deck.iter().filter(|(n, _, _)| n == c).map(|(_, q, _)| q).sum();
+                if held > copies {
+                    return Err(if copies == 0 { format!("{c} is not in the deck.") } else { format!("The deck has only {copies} {c}.") });
+                }
+            }
+            let deck: Deck = deck.into_iter().map(|(n, q, b)| (known(catalog, &n), q, b)).collect();
+            let hand: Vec<String> = ask.hand.iter().map(|n| known(catalog, n)).collect();
+            let hit = if ask.protect { Hit::Protected } else { Hit::Cast };
+            Ok(f(&Question { catalog, deck: &deck, hand: &hand, cutoff: ask.turn, on_play: !ask.draw, hit }))
+        })
+    }
+
+    fn answer(ask: &str, f: impl FnOnce(&Ask) -> Result<Value, String>) -> String {
+        let r = serde_json::from_str::<Ask>(ask).map_err(|e| e.to_string()).and_then(|a| f(&a));
+        r.unwrap_or_else(|e| json!({ "error": e })).to_string()
+    }
+
+    /// The deck's role counts and, per rule and hand size, P(a fresh seven holds a
+    /// guaranteed hand of that size).
+    #[wasm_bindgen]
+    pub fn dig_deck_web(ask: &str) -> String {
+        answer(ask, |ask| CATALOG.with(|catalog| {
+            let deck = main_deck(&ask.deck);
+            let total: i32 = deck.iter().map(|(_, q, _)| q).sum();
+            if total < 40 {
+                return Err(format!("The main deck has {total} cards; paste at least 40."));
+            }
+            let by_name = roles(catalog, &deck);
+            let mut counts = [0usize; ROLES.len()];
+            deck.iter().for_each(|(n, q, _)| counts[by_name[n]] += *q as usize);
+            let odds = TABLE.with(|t| t.get_or_init(HandTable::new).odds(&counts));
+            let unknown: Vec<&String> = deck.iter().map(|(n, _, _)| n).filter(|n| !catalog.contains_key(*n)).collect();
+            let cards: Vec<Value> = deck.iter().map(|(n, q, _)| json!({ "name": n, "count": q, "role": ROLES[by_name[n]] })).collect();
+            Ok(json!({ "total": total, "odds": odds, "unknown": unknown, "cards": cards }))
+        }))
+    }
+
+    /// What can be said of a hand before a line is scored.
+    #[wasm_bindgen]
+    pub fn dig_hand_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| json!({
+            "guaranteed": q.guaranteed(),
+            "outs": q.outs(),
+            "playable": q.playable(),
+            "secured": q.secured(),
+            "lines": q.lines(),
+        })))
+    }
+
+    #[wasm_bindgen]
+    pub fn dig_score_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| {
+            let key = format!("{}\n{:?}\n{} {} {} {:?}", ask.deck, ask.hand, ask.turn, ask.protect, ask.draw, ask.ignore);
+            let a = SCORER.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.as_ref().map_or(true, |(k, _)| *k != key) {
+                    *s = Some((key, q.scorer(&ask.ignore)));
+                }
+                s.as_mut().expect("just set").1.score(&ask.line, ask.budget)
+            });
+            json!({ "p": a.p, "at_least": a.at_least })
+        }))
+    }
+
+    /// Per step of the line, what stops it, or null.
+    #[wasm_bindgen]
+    pub fn dig_check_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| json!(q.problems(&ask.line))))
+    }
+
+    /// The single-card outs the line needs to reach `target`, and those that `p` is worth.
+    #[wasm_bindgen]
+    pub fn dig_needed_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| {
+            let [needed, above] = outs_needed(q, &ask.line, [ask.target, ask.p + 1e-9], 30);
+            json!({ "needed": needed, "worth": above.map(|n| n.saturating_sub(1)) })
+        }))
+    }
+
+    /// A random seven one card short of the goal.
+    #[wasm_bindgen]
+    pub fn dig_deal_web(ask: &str) -> String {
+        answer(ask, |ask| {
+            let deck = main_deck(&ask.deck);
+            for _ in 0..1500 {
+                let Some(hand) = deal_opening_hands(&deck, 1).pop().filter(|h| h.len() == 7) else { break };
+                let dealt = Ask { deck: ask.deck.clone(), hand: hand.clone(), line: vec![], ignore: vec![], missing: String::new(), ..*ask };
+                let short = with_question(&dealt, |q| {
+                    let playable = q.playable();
+                    if ask.look && !playable.iter().any(|(n, k)| matches!(*k, "cast" | "cycle") && q.catalog[n].cards_seen_on_resolve() + u32::from(*k == "cycle") > 0) {
+                        return None;
+                    }
+                    if q.guaranteed().is_some() {
+                        return None;
+                    }
+                    let outs = q.outs();
+                    if outs.is_empty() {
+                        return None;
+                    }
+                    let unprotected = Question { hit: Hit::Cast, ..*q };
+                    Some(if ask.protect && unprotected.guaranteed().is_some() {
+                        "protection"
+                    } else if outs.iter().any(|(n, _)| n == "Doomsday") {
+                        "dd"
+                    } else if !hand.iter().any(|n| q.catalog.get(n).is_some_and(|d| d.is_land())) {
+                        "land"
+                    } else {
+                        "mana"
+                    })
+                })?;
+                if short.is_some_and(|s| ask.missing.is_empty() || ask.missing == "any" || s == ask.missing) {
+                    return Ok(json!({ "hand": hand, "missing": short }));
+                }
+            }
+            Err("No such hand turned up in 1,500 deals.".to_string())
+        })
+    }
 }
