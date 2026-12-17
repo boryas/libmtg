@@ -200,6 +200,8 @@
       <select id="mull">
         <option value="realistic" selected>Realistic &mdash; keep a real plan</option>
         <option value="keep7">Keep 7 &mdash; never mulligan</option>
+        <option value="turbo">Turbo &mdash; payoff with mana and a look, or nothing</option>
+        <option value="turbo-tamiyo">Turbo + Tamiyo &mdash; also keep a turn-2 flip beside a cantrip</option>
       </select>
       <details id="mull-help" class="mode-desc">
         <summary>How this mode decides</summary>
@@ -306,6 +308,25 @@
         <i>supporter</i> is interaction or a threat body (Tamiyo / Murktide / …).</p>`,
       keep7: `<p>Never mulligans &mdash; it always keeps the opening seven. This shows the deck's
         raw speed, with no mulligan decisions mixed in.</p>`,
+      turbo: `<p>The turbo pilot's rule: Doomsday is the only plan, so interaction never keeps a hand
+        and Tamiyo is read as air. Keep if any holds:</p>
+        <ol>
+          <li>a guaranteed Doomsday by the cut-off with no draws;</li>
+          <li><b>Doomsday or Personal Tutor</b> in hand, plus two black lands, or BB and a look, or a
+            black source and a castable cantrip;</li>
+          <li>two castable cantrips and <b>Doomsday mana</b> already in hand (three black units among
+            black lands, Petals and Rituals, one of them a land), not flooded;</li>
+          <li>at six or five cards only: a black source, a castable cantrip and a second look
+            (cantrip or Street Wraith); at five the lone cantrip suffices.</li>
+        </ol>
+        <p>Otherwise mulligan. Always keep four. See the
+        <a href="../writeups/turbo-tamiyo-10-13-26/">Tamiyo in Turbo writeup</a> for the full tree
+        and sample hands.</p>`,
+      'turbo-tamiyo': `<p>The Turbo rule above, with Tamiyo no longer air and one clause added: keep
+        a hand that flips Tamiyo on turn 2 with no luck (Tamiyo + a blue land + two draws on top of
+        the turn-2 draw step, e.g. Brainstorm, or Ponder plus two Street Wraith cycles) when a real cantrip sits
+        beside her and the hand has a black source or Doomsday to flip toward. The pilot still races
+        Doomsday; the flip is a keep reason, not a line it plays.</p>`,
     };
 
     // Default deck: the current car-focused Doomsday + The Fantasticar list

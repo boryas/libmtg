@@ -79,4 +79,4 @@ If optimizing for straightline speed, Personal Tutor has the highest gain of the
 
 ## Method footnotes _(optional, for the curious)_
 
-- More information on the simulator, goldfish strategy, etc. can be found at bur.io/doomsday/goldfish and in the code repo at https://github.com/boryas/libmtg
+- More information on the simulator, goldfish strategy, etc. can be found at bur.io/mtg/doomsday/goldfish and in the code repo at https://github.com/boryas/libmtg

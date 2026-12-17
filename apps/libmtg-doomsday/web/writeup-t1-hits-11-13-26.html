@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mulliganing for a turn-1 hit — Leyline, Doomsday, Dauthi — Doomsday writeups</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #1a1a2e; color: #e0e0e0; font-family: 'Segoe UI', system-ui, sans-serif;
+      line-height: 1.6; padding: 1.5rem; }
+    .wrap { max-width: 48rem; margin: 0 auto; }
+    a { color: #5dade2; }
+    .nav { font-size: 0.8rem; margin-bottom: 1.5rem; }
+    .nav a { text-decoration: none; }
+    h1 { font-size: 1.5rem; color: #5dade2; margin-bottom: 0.4rem; letter-spacing: 0.02em; }
+    h2 { font-size: 1.1rem; color: #5dade2; margin: 2rem 0 0.6rem; padding-top: 1rem;
+      border-top: 1px solid #0f3460; }
+    h3 { font-size: 1rem; color: #c8c8d4; margin: 1.2rem 0 0.4rem; }
+    p { margin: 0.7rem 0; }
+    ul, ol { margin: 0.5rem 0 0.5rem 1.4rem; }
+    li { margin: 0.25rem 0; }
+    hr { border: 0; height: 0; margin: 0; }
+    code { background: #111a2e; padding: 0 4px; border-radius: 3px; color: #9fd0ee; font-size: 0.9em; }
+    pre { background: #111a2e; border: 1px solid #0f3460; border-radius: 6px; padding: 0.7rem 1rem;
+      font-size: 0.85rem; line-height: 1.45; overflow-x: auto; margin: 0.8rem 0; color: #c8d8e8; }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    em { color: #c8c8d4; }
+    table { border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; min-width: 18rem; }
+    th, td { padding: 0.35rem 0.9rem; text-align: left; border-bottom: 1px solid #0f3460; }
+    th { color: #888; font-weight: normal; }
+    td[style*="right"] { color: #f5b041; font-weight: bold; font-variant-numeric: tabular-nums; }
+    td[style*="center"] { color: #9aa; font-variant-numeric: tabular-nums; text-align: right !important; }
+    .hands table { font-size: 0.82rem; }
+    .hands td { color: #c8c8d4; }
+    blockquote { background: #16213e; border-left: 3px solid #5dade2; border-radius: 0 6px 6px 0;
+      padding: 0.3rem 1rem; margin: 1rem 0; }
+    blockquote strong { color: #f5b041; }
+    .howto { background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+      padding: 0.6rem 1rem; margin: 1.25rem 0; font-size: 0.9rem; }
+    .vocab { font-size: 0.88rem; color: #c8c8d4; }
+    .vocab strong { color: #e0e0e0; }
+    details { margin: 1.5rem 0; font-size: 0.85rem; color: #c8c8d4; }
+    summary { cursor: pointer; color: #5dade2; font-size: 0.95rem; }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #0f3460;
+      color: #666; font-size: 0.78rem; }
+    footer a { color: #777; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="../../">&larr; Doomsday</a> &nbsp;·&nbsp; <a href="../">Writeups</a> &nbsp;·&nbsp; <a href="../../goldfish/">Goldfish simulator</a></div>
+
+  <h1>Mulliganing for a turn-1 hit — Leyline, Doomsday, Dauthi</h1>
+
+<p>For the very fast matchups: board the turbo list into a deck whose opening hand wants one of three things — Leyline of the Void (begins the game in play), a turn-1 Doomsday, or a turn-1 Dauthi Voidwalker — and mulligan until it has one. This page is the chance of getting there, by how many Leylines, Dauthis and Petals the deck runs.</p>
+<blockquote>
+<p><strong>Takeaway:</strong> with 4 Leyline, 4 Dauthi and 3 Petal, 59% of sevens hold a hit, and mulliganing for one reaches it 93% of the time by five cards, 97% by four, 99% by three. Every hit is three cards or fewer, so the chance a hit exists barely drops as the hand shrinks (59% at seven, 58% at three): mulliganing costs the rest of the hand, not the hit. Dauthi is what makes Petals matter — each Petal is worth about two points of first-seven hits with four Dauthi and under one without.</p>
+</blockquote>
+<h2 id="the-list">The list</h2>
+<p>The turbo list, with eight cards that do not slow the deck down replaced by the hate:</p>
+<pre><code>4 Doomsday           4 Underground Sea     4 Brainstorm
+3 Personal Tutor     1 Swamp               4 Ponder
+4 Dark Ritual        1 Undercity Sewers    1 Consider
+3 Lotus Petal        1 Island              3 Street Wraith
+1 Lion&#39;s Eye Diamond 1 Cavern of Souls     2 Edge of Autumn
+1 Thassa&#39;s Oracle    4 Polluted Delta      4 Force of Will
+1 Jace, Wielder      1 Flooded Strand      1 Tamiyo
+                     1 Misty Rainforest    4 Leyline of the Void
+                     1 Scalding Tarn       4 Dauthi Voidwalker
+                     1 Verdant Catacombs</code></pre>
+<p>Out: 3 Daze, 3 Thoughtseize, 2 Tamiyo. Which eight come out does not move the numbers below, as long as no land, Petal, Ritual, LED, Tutor, Doomsday or cantrip leaves: those are the only cards a turn-1 line uses. In the tables, other Leyline, Dauthi and Petal counts take the same slots (a fourth Petal cuts the last Tamiyo; fewer Petals put Daze back).</p>
+<h2 id="the-mulligan">The mulligan</h2>
+<p>Keep a hand with a hit, mulligan anything else, down to the floor you accept. A hit is:</p>
+<ul>
+<li><strong>Leyline of the Void</strong> in the opening hand — the hand after the mulligan’s bottoming, so a seven with a Leyline keeps it at any size.</li>
+<li><strong>Turn-1 Doomsday</strong>, guaranteed from the cards in hand with no draws (the planner’s line: land, Petals, Rituals, a Tutor staging Doomsday for a cycler or cantrip, LED under a draw).</li>
+<li><strong>Turn-1 Dauthi Voidwalker</strong>: BB on turn 1 from a black land or fetch, Petals and Dark Ritual. LED cannot pay for it — it can only be activated as an instant, not while casting a spell.</li>
+</ul>
+<p>With 4 / 4 / 3, where the mulligan stops: 59% keep seven, 24% six, 10% five, 4% four, 1.6% three, and 1.2% are forced to three without a hit. Of the sevens kept, 67% hold a Leyline, 31% have the Dauthi and 24% the Doomsday (overlapping); 52% are kept on a Leyline alone, 16% on a Dauthi alone.</p>
+<h2 id="by-leyline-and-dauthi-count-3-petals">By Leyline and Dauthi count, 3 Petals</h2>
+<p><strong>A hit in the first seven (no mulligan)</strong></p>
+<table>
+<thead>
+<tr>
+<th>Leyline  Dauthi</th>
+<th style="text-align: right;">0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td style="text-align: right;">15.0%</td>
+<td style="text-align: right;">18.6%</td>
+<td style="text-align: right;">21.8%</td>
+<td style="text-align: right;">25.7%</td>
+<td style="text-align: right;">28.7%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">25.0%</td>
+<td style="text-align: right;">28.1%</td>
+<td style="text-align: right;">31.9%</td>
+<td style="text-align: right;">34.7%</td>
+<td style="text-align: right;">37.2%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">33.9%</td>
+<td style="text-align: right;">37.3%</td>
+<td style="text-align: right;">40.2%</td>
+<td style="text-align: right;">42.5%</td>
+<td style="text-align: right;">45.6%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">42.4%</td>
+<td style="text-align: right;">45.2%</td>
+<td style="text-align: right;">47.4%</td>
+<td style="text-align: right;">50.2%</td>
+<td style="text-align: right;">53.0%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">49.6%</td>
+<td style="text-align: right;">51.7%</td>
+<td style="text-align: right;">54.4%</td>
+<td style="text-align: right;">57.0%</td>
+<td style="text-align: right;">59.4%</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A hit, mulliganing down to 5</strong></p>
+<table>
+<thead>
+<tr>
+<th>Leyline  Dauthi</th>
+<th style="text-align: right;">0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td style="text-align: right;">38.5%</td>
+<td style="text-align: right;">46.1%</td>
+<td style="text-align: right;">52.2%</td>
+<td style="text-align: right;">58.9%</td>
+<td style="text-align: right;">63.8%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">57.8%</td>
+<td style="text-align: right;">62.7%</td>
+<td style="text-align: right;">68.3%</td>
+<td style="text-align: right;">72.2%</td>
+<td style="text-align: right;">75.3%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">71.2%</td>
+<td style="text-align: right;">75.4%</td>
+<td style="text-align: right;">78.6%</td>
+<td style="text-align: right;">81.0%</td>
+<td style="text-align: right;">83.9%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">80.9%</td>
+<td style="text-align: right;">83.5%</td>
+<td style="text-align: right;">85.4%</td>
+<td style="text-align: right;">87.6%</td>
+<td style="text-align: right;">89.6%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">87.2%</td>
+<td style="text-align: right;">88.8%</td>
+<td style="text-align: right;">90.5%</td>
+<td style="text-align: right;">92.1%</td>
+<td style="text-align: right;">93.3%</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A hit, mulliganing down to 4</strong></p>
+<table>
+<thead>
+<tr>
+<th>Leyline  Dauthi</th>
+<th style="text-align: right;">0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td style="text-align: right;">47.0%</td>
+<td style="text-align: right;">55.7%</td>
+<td style="text-align: right;">62.4%</td>
+<td style="text-align: right;">69.2%</td>
+<td style="text-align: right;">73.9%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">68.0%</td>
+<td style="text-align: right;">73.0%</td>
+<td style="text-align: right;">78.2%</td>
+<td style="text-align: right;">81.7%</td>
+<td style="text-align: right;">84.3%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">80.8%</td>
+<td style="text-align: right;">84.4%</td>
+<td style="text-align: right;">87.1%</td>
+<td style="text-align: right;">89.0%</td>
+<td style="text-align: right;">91.2%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">88.9%</td>
+<td style="text-align: right;">90.9%</td>
+<td style="text-align: right;">92.2%</td>
+<td style="text-align: right;">93.8%</td>
+<td style="text-align: right;">95.1%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">93.5%</td>
+<td style="text-align: right;">94.5%</td>
+<td style="text-align: right;">95.6%</td>
+<td style="text-align: right;">96.5%</td>
+<td style="text-align: right;">97.3%</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A hit, mulliganing down to 3</strong></p>
+<table>
+<thead>
+<tr>
+<th>Leyline  Dauthi</th>
+<th style="text-align: right;">0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td style="text-align: right;">53.7%</td>
+<td style="text-align: right;">62.9%</td>
+<td style="text-align: right;">69.9%</td>
+<td style="text-align: right;">76.5%</td>
+<td style="text-align: right;">80.9%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">75.3%</td>
+<td style="text-align: right;">80.0%</td>
+<td style="text-align: right;">84.7%</td>
+<td style="text-align: right;">87.7%</td>
+<td style="text-align: right;">89.9%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">87.0%</td>
+<td style="text-align: right;">89.9%</td>
+<td style="text-align: right;">92.0%</td>
+<td style="text-align: right;">93.5%</td>
+<td style="text-align: right;">95.0%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">93.4%</td>
+<td style="text-align: right;">94.8%</td>
+<td style="text-align: right;">95.8%</td>
+<td style="text-align: right;">96.8%</td>
+<td style="text-align: right;">97.6%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">96.6%</td>
+<td style="text-align: right;">97.3%</td>
+<td style="text-align: right;">97.9%</td>
+<td style="text-align: right;">98.5%</td>
+<td style="text-align: right;">98.8%</td>
+</tr>
+</tbody>
+</table>
+<h2 id="by-petal-count">By Petal count</h2>
+<p>A hit in the first seven / mulliganing down to 3:</p>
+<table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+</colgroup>
+<thead>
+<tr>
+<th>Leyline, Dauthi</th>
+<th style="text-align: right;">Petal 0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0, 0</td>
+<td style="text-align: right;">12.2 / 47.3</td>
+<td style="text-align: right;">12.9 / 49.1</td>
+<td style="text-align: right;">14.2 / 52.2</td>
+<td style="text-align: right;">15.0 / 53.7</td>
+<td style="text-align: right;">15.8 / 55.3</td>
+</tr>
+<tr>
+<td>4, 0</td>
+<td style="text-align: right;">48.2 / 96.2</td>
+<td style="text-align: right;">48.5 / 96.3</td>
+<td style="text-align: right;">49.1 / 96.5</td>
+<td style="text-align: right;">49.6 / 96.6</td>
+<td style="text-align: right;">50.5 / 96.8</td>
+</tr>
+<tr>
+<td>0, 4</td>
+<td style="text-align: right;">19.6 / 66.1</td>
+<td style="text-align: right;">22.7 / 71.9</td>
+<td style="text-align: right;">25.9 / 77.0</td>
+<td style="text-align: right;">28.7 / 80.9</td>
+<td style="text-align: right;">31.6 / 84.3</td>
+</tr>
+<tr>
+<td>2, 2</td>
+<td style="text-align: right;">35.4 / 88.6</td>
+<td style="text-align: right;">36.9 / 89.8</td>
+<td style="text-align: right;">38.7 / 91.1</td>
+<td style="text-align: right;">40.2 / 92.0</td>
+<td style="text-align: right;">42.0 / 93.1</td>
+</tr>
+<tr>
+<td>4, 2</td>
+<td style="text-align: right;">50.2 / 96.9</td>
+<td style="text-align: right;">51.6 / 97.3</td>
+<td style="text-align: right;">53.3 / 97.7</td>
+<td style="text-align: right;">54.4 / 97.9</td>
+<td style="text-align: right;">56.1 / 98.3</td>
+</tr>
+<tr>
+<td>2, 4</td>
+<td style="text-align: right;">38.1 / 90.8</td>
+<td style="text-align: right;">40.7 / 92.5</td>
+<td style="text-align: right;">43.6 / 94.1</td>
+<td style="text-align: right;">45.6 / 95.0</td>
+<td style="text-align: right;">48.1 / 96.0</td>
+</tr>
+<tr>
+<td>3, 3</td>
+<td style="text-align: right;">44.7 / 94.8</td>
+<td style="text-align: right;">46.6 / 95.6</td>
+<td style="text-align: right;">48.9 / 96.4</td>
+<td style="text-align: right;">50.2 / 96.8</td>
+<td style="text-align: right;">52.3 / 97.4</td>
+</tr>
+<tr>
+<td>4, 4</td>
+<td style="text-align: right;">53.4 / 97.8</td>
+<td style="text-align: right;">55.5 / 98.2</td>
+<td style="text-align: right;">57.7 / 98.6</td>
+<td style="text-align: right;">59.4 / 98.8</td>
+<td style="text-align: right;">61.5 / 99.1</td>
+</tr>
+</tbody>
+</table>
+<h2 id="one-hit-at-a-time">One hit at a time</h2>
+<p>Turn-1 Dauthi on its own (no Leyline, Doomsday not counted), first seven / mulliganing down to 3:</p>
+<table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+<col style="width: 17%" />
+</colgroup>
+<thead>
+<tr>
+<th>Dauthi</th>
+<th style="text-align: right;">Petal 0</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td style="text-align: right;">3.1 / 14.7</td>
+<td style="text-align: right;">3.9 / 18.0</td>
+<td style="text-align: right;">4.5 / 20.4</td>
+<td style="text-align: right;">5.1 / 23.2</td>
+<td style="text-align: right;">5.7 / 25.4</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">5.9 / 26.4</td>
+<td style="text-align: right;">7.2 / 31.0</td>
+<td style="text-align: right;">8.5 / 36.0</td>
+<td style="text-align: right;">9.7 / 39.9</td>
+<td style="text-align: right;">11.0 / 44.1</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">8.7 / 36.5</td>
+<td style="text-align: right;">10.6 / 43.0</td>
+<td style="text-align: right;">12.4 / 48.3</td>
+<td style="text-align: right;">14.4 / 54.1</td>
+<td style="text-align: right;">16.1 / 58.3</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">10.8 / 43.5</td>
+<td style="text-align: right;">13.5 / 51.5</td>
+<td style="text-align: right;">16.1 / 58.4</td>
+<td style="text-align: right;">18.4 / 63.7</td>
+<td style="text-align: right;">20.4 / 68.0</td>
+</tr>
+</tbody>
+</table>
+<p>Turn-1 Doomsday on its own is 15.0 / 53.7 at 3 Petals. Leyline on its own, by copies:</p>
+<table>
+<colgroup>
+<col style="width: 15%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Leylines</th>
+<th style="text-align: right;">1</th>
+<th style="text-align: right;">2</th>
+<th style="text-align: right;">3</th>
+<th style="text-align: right;">4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>in the first seven / mulliganing down to 3</td>
+<td style="text-align: right;">11.5 / 45.8</td>
+<td style="text-align: right;">21.9 / 70.9</td>
+<td style="text-align: right;">31.3 / 84.7</td>
+<td style="text-align: right;">39.5 / 91.9</td>
+</tr>
+</tbody>
+</table>
+<div class="vocab">
+<p><strong>Method.</strong> 10,000 fresh sevens per deck composition (sampling error about ±0.5 points); a London mulligan to <em>s</em> keeps any <em>s</em> of the seven, so “a hit at <em>s</em>” means some <em>s</em>-card subset has one, and reaching a hit mulliganing to floor <em>f</em> is <code>1 − Π_{s=f..7} (1 − P(hit at s))</code>. The Doomsday and Dauthi lines are the <a href="../mull-tables-11-10-26/">planner’s</a>, no draws. Cavern of Souls naming Dauthi is not modelled (a few tenths of a point of turn-1 Dauthi lost). On the draw the only change under this rule is the forced floor hand seeing its draw step, worth 0.1 points with 4 / 4 / 3 and 0.6 with no hate cards.</p>
+</div>
+
+  <footer>
+    <a href="../../">Doomsday tools</a> · <a href="../">Writeups</a> ·
+    <a href="../../goldfish/">Goldfish simulator</a> ·
+    <a href="https://github.com/boryas/libmtg">github.com/boryas/libmtg</a>
+  </footer>
+</div>
+</body>
+</html>

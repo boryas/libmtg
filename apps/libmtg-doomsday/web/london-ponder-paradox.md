@@ -70,4 +70,4 @@ If we can expand the simulator to try to also optimize for and measure the valid
 
 - Goldfish = solitaire Monte-Carlo, 10k games per cell.
 - "Air" = cards that contribute to no realistic plan in the keep logic; Extra mana, LED, Edge of Autumn, Jace, Thassa, Wasteland, etc.
-- Simulator and code: bur.io/doomsday/goldfish, github.com/boryas/libmtg
+- Simulator and code: bur.io/mtg/doomsday/goldfish, github.com/boryas/libmtg

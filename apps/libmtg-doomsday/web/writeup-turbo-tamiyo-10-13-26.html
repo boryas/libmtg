@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Does Tamiyo belong in Turbo Doomsday? — Doomsday writeups</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #1a1a2e; color: #e0e0e0; font-family: 'Segoe UI', system-ui, sans-serif;
+      line-height: 1.6; padding: 1.5rem; }
+    .wrap { max-width: 48rem; margin: 0 auto; }
+    a { color: #5dade2; }
+    .nav { font-size: 0.8rem; margin-bottom: 1.5rem; }
+    .nav a { text-decoration: none; }
+    h1 { font-size: 1.5rem; color: #5dade2; margin-bottom: 0.4rem; letter-spacing: 0.02em; }
+    h2 { font-size: 1.1rem; color: #5dade2; margin: 2rem 0 0.6rem; padding-top: 1rem;
+      border-top: 1px solid #0f3460; }
+    h3 { font-size: 1rem; color: #c8c8d4; margin: 1.2rem 0 0.4rem; }
+    p { margin: 0.7rem 0; }
+    ul, ol { margin: 0.5rem 0 0.5rem 1.4rem; }
+    li { margin: 0.25rem 0; }
+    hr { border: 0; height: 0; margin: 0; }
+    code { background: #111a2e; padding: 0 4px; border-radius: 3px; color: #9fd0ee; font-size: 0.9em; }
+    pre { background: #111a2e; border: 1px solid #0f3460; border-radius: 6px; padding: 0.7rem 1rem;
+      font-size: 0.85rem; line-height: 1.45; overflow-x: auto; margin: 0.8rem 0; color: #c8d8e8; }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    em { color: #c8c8d4; }
+    table { border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; min-width: 18rem; }
+    th, td { padding: 0.35rem 0.9rem; text-align: left; border-bottom: 1px solid #0f3460; }
+    th { color: #888; font-weight: normal; }
+    td[style*="right"] { color: #f5b041; font-weight: bold; font-variant-numeric: tabular-nums; }
+    td[style*="center"] { color: #9aa; font-variant-numeric: tabular-nums; text-align: right !important; }
+    .hands table { font-size: 0.82rem; }
+    .hands td { color: #c8c8d4; }
+    blockquote { background: #16213e; border-left: 3px solid #5dade2; border-radius: 0 6px 6px 0;
+      padding: 0.3rem 1rem; margin: 1rem 0; }
+    blockquote strong { color: #f5b041; }
+    .howto { background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+      padding: 0.6rem 1rem; margin: 1.25rem 0; font-size: 0.9rem; }
+    .vocab { font-size: 0.88rem; color: #c8c8d4; }
+    .vocab strong { color: #e0e0e0; }
+    details { margin: 1.5rem 0; font-size: 0.85rem; color: #c8c8d4; }
+    summary { cursor: pointer; color: #5dade2; font-size: 0.95rem; }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #0f3460;
+      color: #666; font-size: 0.78rem; }
+    footer a { color: #777; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="../../">&larr; Doomsday</a> &nbsp;·&nbsp; <a href="../">Writeups</a> &nbsp;·&nbsp; <a href="../../goldfish/">Goldfish simulator</a></div>
+
+  <h1>Does Tamiyo belong in Turbo Doomsday?</h1>
+
+<p>HJ_Kaiser’s 4th-place list from the 2026-10-11 Legacy Challenge (https://www.mtggoldfish.com/deck/7994308#paper) is a lean and mean Semiotician style turbo build: 3 Personal Tutor, 4 Street Wraith, 2 Edge of Autumn, 3 Lotus Petal, no Tamiyo. The question on the table is whether to main-deck Tamiyo, Inquisitive Student. The proposed change is +3 Tamiyo, −2 Street Wraith, −1 Personal Tutor.</p>
+<p>Tamiyo’s value in a Doomsday shell is mostly off the speed axis: a threat, a tempo neutral exchange that buys time, a Force pitch, a plan B when the first Doomsday gets countered, and some upside from clues and -3 in piles. The goldfish strategy is not sufficiently intelligent to really capture any of that, but it can assess the impact of Tamiyo on raw speed while trying to actually use her a bit (keep early flips, treat her as upside similar to ponder in keepable hands)</p>
+<div class="howto">
+<p><strong>How to read these numbers</strong></p>
+<ul>
+<li><strong>Metric:</strong> <code>P(cast Doomsday by turn 3)</code>, solitaire, no opponent. Also shown: <code>&lt;=T1</code>, <code>&lt;=T2</code>, and the share of opening sevens kept.</li>
+<li><strong>Pilot:</strong> the cast-ASAP goldfish pilot. It never plays Tamiyo out. It does cast her with mana that would otherwise go unused that turn (off lands only, never a Petal), so she lands on the board in roughly 1 in 10 games with 3 copies, but no line is ever bent for her.</li>
+<li><strong>Street Wraith is cycled on sight.</strong> This is new: the pilot previously held Wraiths as blanks. The fix lifts the stock list by roughly 4 points under the Realistic mulligan (75% in a 2000-game pre-fix run, 79% now) and will nudge the earlier turbo-vs-tempo numbers up by a similar amount for the cycler-heavy lists.</li>
+<li><strong>Mulligans:</strong> two new modes built for this list, described in full below. <code>Turbo</code> reads Tamiyo as a blank. <code>TurboTamiyo</code> is the same rule but keeps a hand that flips her on turn 2 beside a real cantrip. <code>Realistic</code> (the published tempo-list rule) is shown as a reference column.</li>
+<li><strong>All runs:</strong> 5000 games per cell, cutoff T3, play/draw randomized. Sampling error is about ±0.6 points on an 80% rate, so differences under about 1.5 points between cells are not meaningful.</li>
+</ul>
+</div>
+<h2 id="the-mulligan-rules">The mulligan rules</h2>
+<div class="vocab">
+<p><strong>Vocabulary.</strong></p>
+<ul>
+<li>A <strong>payoff</strong> is Doomsday or a Personal Tutor that can find one.</li>
+<li>A <strong>black land</strong> taps black unconditionally (fetches count; Cavern does not).</li>
+<li>A <strong>black source</strong> is a black land or a Petal; a bare Dark Ritual is not one.</li>
+<li><strong>BB</strong> is two black units among black lands and Petals.</li>
+<li><strong>Doomsday mana</strong> is three black units among black lands, Petals and Rituals, with at least one black land among them. A <strong>cantrip</strong> is a Ponder, Brainstorm, Consider or Flow State the hand’s lands can pay for (Flow State needs two lands; a cantrip whose only blue is a Petal does not count).</li>
+<li>A <strong>look</strong> is a cantrip or a Street Wraith. <strong>Air</strong> is Thassa’s Oracle, LED, Edge of Autumn, Jace, Cavern, and every Ritual or Petal beyond the first; air is read as if it weren’t drawn.</li>
+<li><strong>Flooded</strong> means four or more colored lands remain after bottoming air and then lands.</li>
+<li>A <strong>deterministic line</strong> is the solver proving Doomsday by turn 3 with no draws.</li>
+<li>A <strong>fast flip</strong> is Tamiyo plus a blue land plus two more draws in the same turn as the natural draw, by turn 2 on the play (three draws in a turn flip her, and the turn-2 draw step is one of them): Brainstorm alone does it, Ponder alone does not</li>
+</ul>
+</div>
+<h3 id="turbo">Turbo</h3>
+<pre><code>1. Always keep at 4 cards.
+2. Deterministic line by T3                               → KEEP
+3. No colored land                                        → MULL
+4. Payoff in hand, and any of:
+     two black lands
+     BB and a look
+     a black source and a cantrip                         → KEEP
+5. Two cantrips and Doomsday mana, not flooded            → KEEP
+6. At 6 or 5 cards only: a black source, not flooded,
+     a cantrip, and a second look;
+     at 5 cards the lone cantrip suffices                 → KEEP
+7. Otherwise                                              → MULL</code></pre>
+<p>Interaction never contributes to a keep. A seven without the payoff keeps only through rule 5. Tamiyo is air.</p>
+<h3 id="turbotamiyo">TurboTamiyo</h3>
+<p>Turbo, with Tamiyo no longer air and one clause added between rules 4 and 5:</p>
+<pre><code>4b. Fast flip, a cantrip beside her, and a black source
+    or Doomsday to flip toward                            → KEEP</code></pre>
+<h3 id="sample-sevens-proposed-list-2-pt-3-tamiyo-2-wraith">Sample sevens (proposed list: 2 PT, 3 Tamiyo, 2 Wraith)</h3>
+<div class="hands">
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Hand</th>
+<th>Realistic</th>
+<th>Turbo</th>
+<th>TurboTamiyo</th>
+<th>Deciding rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tamiyo, Brainstorm, Sea, Delta, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>keep</td>
+<td>4b: flip + Brainstorm + Sea</td>
+</tr>
+<tr>
+<td>Tamiyo, Ponder, Sea, Swamp, Daze, Wraith, Wraith</td>
+<td>keep</td>
+<td>mull</td>
+<td>keep</td>
+<td>4b: flip off Ponder + two cycles</td>
+</tr>
+<tr>
+<td>Tamiyo, Ponder, Sea, Swamp, Edge, Oracle, LED</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>Ponder alone never flips</td>
+</tr>
+<tr>
+<td>Tamiyo, Brainstorm, Island, Ritual, Daze, Oracle, Edge</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>flips, but no black source or Doomsday</td>
+</tr>
+<tr>
+<td>Tamiyo, Sea, Wraith, Wraith, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>flips, but no cantrip</td>
+</tr>
+<tr>
+<td>Tamiyo, Doomsday, Island, Brainstorm, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>keep</td>
+<td>4b: flip + Brainstorm + Doomsday</td>
+</tr>
+<tr>
+<td>Ponder, Sea, Delta, FoW, Daze, Thoughtseize, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>one cantrip, no payoff</td>
+</tr>
+<tr>
+<td>Ponder, Wraith, Sea, Delta, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>Wraith is not a second cantrip at 7</td>
+</tr>
+<tr>
+<td>Ponder, Brainstorm, Sea, Delta, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>mull</td>
+<td>mull</td>
+<td>two cantrips but no Doomsday mana</td>
+</tr>
+<tr>
+<td>Ponder, Brainstorm, Sea, Sea, Ritual, FoW, LED</td>
+<td>keep</td>
+<td>keep</td>
+<td>keep</td>
+<td>5: two cantrips + Sea, Sea, Ritual</td>
+</tr>
+<tr>
+<td>Ponder, Brainstorm, Sea, Petal, Petal, Daze, Oracle</td>
+<td>keep</td>
+<td>keep</td>
+<td>keep</td>
+<td>5: two cantrips + Sea, Petal, Petal</td>
+</tr>
+<tr>
+<td>Doomsday, Sea, Wraith, FoW, Daze, Oracle, Edge</td>
+<td>mull</td>
+<td>mull</td>
+<td>mull</td>
+<td>payoff but one black unit and no cantrip</td>
+</tr>
+<tr>
+<td>Doomsday, Sea, Petal, Wraith, FoW, Daze, Oracle</td>
+<td>keep</td>
+<td>keep</td>
+<td>keep</td>
+<td>4: BB + a look</td>
+</tr>
+<tr>
+<td>PT, Sea, Delta, Daze, FoW, Oracle, Jace</td>
+<td>keep</td>
+<td>keep</td>
+<td>keep</td>
+<td>4: two black lands</td>
+</tr>
+<tr>
+<td>PT, Sea, Delta, Ponder, FoW, Oracle, Jace</td>
+<td>keep</td>
+<td>keep</td>
+<td>keep</td>
+<td>4: black source + cantrip</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>On 24 random non-deterministic sevens from the proposed list, Realistic kept 12, Turbo 6, TurboTamiyo 7. Over the full runs Turbo keeps about 55% of opening sevens against Realistic’s 73%.</p>
+<h2 id="question-1-what-does-each-card-cost-on-its-own">Question 1 — What does each card cost on its own?</h2>
+<p>Each slope cuts one card type from the stock list and fills the slot with a 4th/5th Daze (a blank for the goldfish). Turbo mulligan.</p>
+<table>
+<thead>
+<tr>
+<th>Personal Tutor</th>
+<th style="text-align: right;">P(DD&lt;=T3)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3 (stock)</td>
+<td style="text-align: right;">83.5%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">80.3%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">77.8%</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Street Wraith</th>
+<th style="text-align: right;">P(DD&lt;=T3)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 (stock)</td>
+<td style="text-align: right;">83.5%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">83.5%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">82.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Slopes: <strong>≈ −2.9 / Personal Tutor</strong>, <strong>≈ −0.7 / Street Wraith</strong> (the Wraith slope is at the edge of the ±0.6 sampling error).</li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> Personal Tutor is worth four Wraiths. Even with cycling modeled, the free look barely moves the turn-3 rate: the deck already has plenty of looks and is bottlenecked on Doomsdays, the same finding as the <a href="../tempo-dd-speedup-6-22-26/">tempo article’s</a> Petal-vs-Tutor comparison.</p>
+</blockquote>
+<h2 id="question-2-is-tamiyo-a-blank-to-this-pilot">Question 2 — Is Tamiyo a blank to this pilot?</h2>
+<p>Control: replace Dazes with Tamiyos in the stock list, holding Tutor and Wraith fixed.</p>
+<table>
+<colgroup>
+<col style="width: 18%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 31%" />
+</colgroup>
+<thead>
+<tr>
+<th>Tamiyo (for Daze)</th>
+<th style="text-align: right;">Turbo</th>
+<th style="text-align: right;">TurboTamiyo</th>
+<th style="text-align: center;">kept sevens (Turbo / TurboTamiyo)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td style="text-align: right;">83.5%</td>
+<td style="text-align: right;">84.0%</td>
+<td style="text-align: center;">55% / 55%</td>
+</tr>
+<tr>
+<td>1</td>
+<td style="text-align: right;">82.9%</td>
+<td style="text-align: right;">82.2%</td>
+<td style="text-align: center;">54% / 56%</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align: right;">83.3%</td>
+<td style="text-align: right;">82.7%</td>
+<td style="text-align: center;">55% / 60%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">83.6%</td>
+<td style="text-align: right;">82.2%</td>
+<td style="text-align: center;">55% / 61%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Under Turbo the row is flat, as it must be: a card the pilot never plays for is a Daze.</li>
+<li>Under TurboTamiyo, keeping flip hands costs <strong>≈ 1.5 points</strong> at 2–3 copies while keeping about 6% more sevens.</li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> The speed cost of <em>keeping for Tamiyo</em> is small but real: the flip hands TurboTamiyo keeps are hands Turbo would have shipped for a faster seven or six. Whether the flip is worth 1.5 points of T3 speed is exactly the question the goldfish can’t answer.</p>
+</blockquote>
+<h2 id="question-3-the-proposed-list-and-the-slop-around-it">Question 3 — The proposed list, and the slop around it</h2>
+<p>Tutor + Tamiyo + Wraith held at 7 slots.</p>
+<table>
+<thead>
+<tr>
+<th>PT / Tamiyo / Wraith</th>
+<th style="text-align: right;">Turbo</th>
+<th style="text-align: right;">TurboTamiyo</th>
+<th style="text-align: center;">Realistic</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3 / 0 / 4 (stock)</td>
+<td style="text-align: right;">83.5%</td>
+<td style="text-align: right;">84.0%</td>
+<td style="text-align: center;">79.1%</td>
+</tr>
+<tr>
+<td>3 / 1 / 3</td>
+<td style="text-align: right;">82.1%</td>
+<td style="text-align: right;">81.7%</td>
+<td style="text-align: center;">77.6%</td>
+</tr>
+<tr>
+<td>3 / 2 / 2</td>
+<td style="text-align: right;">81.0%</td>
+<td style="text-align: right;">81.5%</td>
+<td style="text-align: center;">77.2%</td>
+</tr>
+<tr>
+<td>2 / 1 / 4</td>
+<td style="text-align: right;">81.3%</td>
+<td style="text-align: right;">81.1%</td>
+<td style="text-align: center;">75.3%</td>
+</tr>
+<tr>
+<td>2 / 2 / 3</td>
+<td style="text-align: right;">80.8%</td>
+<td style="text-align: right;">79.2%</td>
+<td style="text-align: center;">74.3%</td>
+</tr>
+<tr>
+<td><strong>2 / 3 / 2 (proposed)</strong></td>
+<td style="text-align: right;"><strong>80.0%</strong></td>
+<td style="text-align: right;"><strong>78.9%</strong></td>
+<td style="text-align: center;"><strong>73.3%</strong></td>
+</tr>
+<tr>
+<td>1 / 2 / 4</td>
+<td style="text-align: right;">79.1%</td>
+<td style="text-align: right;">78.2%</td>
+<td style="text-align: center;">73.4%</td>
+</tr>
+<tr>
+<td>1 / 3 / 3</td>
+<td style="text-align: right;">78.5%</td>
+<td style="text-align: right;">77.1%</td>
+<td style="text-align: center;">72.4%</td>
+</tr>
+</tbody>
+</table>
+<p>Stock vs proposed, all columns:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>mode</th>
+<th style="text-align: center;">&lt;=T1</th>
+<th style="text-align: center;">&lt;=T2</th>
+<th style="text-align: right;">&lt;=T3</th>
+<th style="text-align: center;">kept 7s</th>
+<th style="text-align: center;">Tamiyo cast by T3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>stock</td>
+<td>Turbo</td>
+<td style="text-align: center;">23.6%</td>
+<td style="text-align: center;">54.7%</td>
+<td style="text-align: right;">83.5%</td>
+<td style="text-align: center;">55%</td>
+<td style="text-align: center;">—</td>
+</tr>
+<tr>
+<td>proposed</td>
+<td>Turbo</td>
+<td style="text-align: center;">25.6%</td>
+<td style="text-align: center;">53.0%</td>
+<td style="text-align: right;">80.0%</td>
+<td style="text-align: center;">49%</td>
+<td style="text-align: center;">9.8%</td>
+</tr>
+<tr>
+<td>stock</td>
+<td>TurboTamiyo</td>
+<td style="text-align: center;">25.7%</td>
+<td style="text-align: center;">55.0%</td>
+<td style="text-align: right;">84.0%</td>
+<td style="text-align: center;">55%</td>
+<td style="text-align: center;">—</td>
+</tr>
+<tr>
+<td>proposed</td>
+<td>TurboTamiyo</td>
+<td style="text-align: center;">25.0%</td>
+<td style="text-align: center;">51.2%</td>
+<td style="text-align: right;">78.9%</td>
+<td style="text-align: center;">55%</td>
+<td style="text-align: center;">10.7%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The proposed swap costs <strong>3.5 points</strong> of T3 Doomsday under Turbo, within a point of the sum of the single-card slopes (one Tutor −2.9 and two Wraiths −1.5 predict −4.4; the Wraith slope is noisy). Under TurboTamiyo it costs <strong>5.1 points</strong>: the same slots plus the 1.5 points of flip keeps.</li>
+<li>The T1 rate <em>rises</em> as Tutors leave under Turbo. That is a selection effect, not speed: with fewer Tutors the rule keeps fewer tutor hands (a turn-2 line at best), ships more sevens, and the kept hands skew toward Doomsday-in-hand. Kept sevens fall from 55% to 46% along the Tutor slope.</li>
+<li>With 3 Tamiyos, she reaches the board with spare mana in about 10% of games by turn 3, and flips in under 1%. Those are free in this metric by construction.</li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> Within the three flex slots, the Tutor is the card that matters. 3/2/2 (keep all three Tutors, cut two Wraiths for two Tamiyos) costs about 2.5 points; the proposed 2/3/2 costs 3.5 to 5.</p>
+</blockquote>
+<h2 id="conclusion">Conclusion</h2>
+<p>Measured on turn-3 Doomsday speed alone, the proposed +3 Tamiyo, −2 Wraith, −1 Tutor costs the turbo list 3.5 points if you keep mulliganing like a turbo player and treat her as a bonus, and about 5 points if you start keeping hands for her flip. Nearly all of that is the Personal Tutor. Street Wraith turns out to be close to free to cut, which argues for a 3 Tutor / 2 Tamiyo / 2 Wraith split if Tamiyo is wanted at all: it keeps the whole Tutor count and pays about 2.5 points.</p>
+<details>
+<summary>
+Method footnotes (optional, for the curious)
+</summary>
+<ul>
+<li>The pilot’s cantrip decisions, Ponder/Brainstorm handling, and Tutor staging are unchanged from the tempo article; see <a href="../../goldfish/">the goldfish simulator</a> and <a href="https://github.com/boryas/libmtg">github.com/boryas/libmtg</a>.</li>
+<li>Sampling error at 5000 games is about ±0.6 points on an 80% rate, so differences under about 1.5 points between cells are not meaningful.</li>
+<li>The modes are <code>--mull-mode turbo</code> and <code>--mull-mode turbo-tamiyo</code> in <code>dd-goldfish</code>, and are selectable in the goldfish web app. Hands can be judged with the <code>sample_hands</code> example (<code>HANDS=file</code>).</li>
+</ul>
+</details>
+
+  <footer>
+    <a href="../../">Doomsday tools</a> · <a href="../">Writeups</a> ·
+    <a href="../../goldfish/">Goldfish simulator</a> ·
+    <a href="https://github.com/boryas/libmtg">github.com/boryas/libmtg</a>
+  </footer>
+</div>
+</body>
+</html>

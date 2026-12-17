@@ -97,7 +97,7 @@ wasm-pack build apps/libmtg-doomsday --release --target web --no-default-feature
 `pkg/libmtg_doomsday.js`; serve `apps/libmtg-doomsday/web/` over HTTP to run them
 locally.
 
-Currently served at bur.io/doomsday/
+Currently served at bur.io/mtg/doomsday/
 
 ## License
 

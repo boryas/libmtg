@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The mulligan tables — guaranteed hands, keep values, Serum Powder — Doomsday writeups</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #1a1a2e; color: #e0e0e0; font-family: 'Segoe UI', system-ui, sans-serif;
+      line-height: 1.6; padding: 1.5rem; }
+    .wrap { max-width: 48rem; margin: 0 auto; }
+    a { color: #5dade2; }
+    .nav { font-size: 0.8rem; margin-bottom: 1.5rem; }
+    .nav a { text-decoration: none; }
+    h1 { font-size: 1.5rem; color: #5dade2; margin-bottom: 0.4rem; letter-spacing: 0.02em; }
+    h2 { font-size: 1.1rem; color: #5dade2; margin: 2rem 0 0.6rem; padding-top: 1rem;
+      border-top: 1px solid #0f3460; }
+    h3 { font-size: 1rem; color: #c8c8d4; margin: 1.2rem 0 0.4rem; }
+    p { margin: 0.7rem 0; }
+    ul, ol { margin: 0.5rem 0 0.5rem 1.4rem; }
+    li { margin: 0.25rem 0; }
+    hr { border: 0; height: 0; margin: 0; }
+    code { background: #111a2e; padding: 0 4px; border-radius: 3px; color: #9fd0ee; font-size: 0.9em; }
+    pre { background: #111a2e; border: 1px solid #0f3460; border-radius: 6px; padding: 0.7rem 1rem;
+      font-size: 0.85rem; line-height: 1.45; overflow-x: auto; margin: 0.8rem 0; color: #c8d8e8; }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    em { color: #c8c8d4; }
+    table { border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; min-width: 18rem; }
+    th, td { padding: 0.35rem 0.9rem; text-align: left; border-bottom: 1px solid #0f3460; }
+    th { color: #888; font-weight: normal; }
+    td[style*="right"] { color: #f5b041; font-weight: bold; font-variant-numeric: tabular-nums; }
+    td[style*="center"] { color: #9aa; font-variant-numeric: tabular-nums; text-align: right !important; }
+    .hands table { font-size: 0.82rem; }
+    .hands td { color: #c8c8d4; }
+    blockquote { background: #16213e; border-left: 3px solid #5dade2; border-radius: 0 6px 6px 0;
+      padding: 0.3rem 1rem; margin: 1rem 0; }
+    blockquote strong { color: #f5b041; }
+    .howto { background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+      padding: 0.6rem 1rem; margin: 1.25rem 0; font-size: 0.9rem; }
+    .vocab { font-size: 0.88rem; color: #c8c8d4; }
+    .vocab strong { color: #e0e0e0; }
+    details { margin: 1.5rem 0; font-size: 0.85rem; color: #c8c8d4; }
+    summary { cursor: pointer; color: #5dade2; font-size: 0.95rem; }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #0f3460;
+      color: #666; font-size: 0.78rem; }
+    footer a { color: #777; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="../../">&larr; Doomsday</a> &nbsp;·&nbsp; <a href="../">Writeups</a> &nbsp;·&nbsp; <a href="../../goldfish/">Goldfish simulator</a></div>
+
+  <h1>The mulligan tables — guaranteed hands, keep values, Serum Powder</h1>
+
+<p>This is the reference page for the mulligan numbers: every ladder recomputed with the current machinery, for the tempo list, the turbo list and a Serum Powder list, with the two things the <a href="../mull-ladder-11-09-26/">earlier page</a> could not do — put a value on a hand that is <em>not</em> guaranteed, and model Serum Powder. The short version: keep guaranteed hands, mulligan the rest, and read every number below as about two points low if you also keep the rare speculative four.</p>
+<div class="howto">
+<p><strong>How the numbers are made</strong></p>
+<ul>
+<li><strong>Planner.</strong> “Guaranteed by turn T” means the planner finds a sequence of plays from the cards in hand that casts Doomsday by turn T with no draws. It works backwards from “Doomsday on the stack with BBB paid” through the land drops, fetches, Petals, rituals, a Personal Tutor staging Doomsday for a draw it also arranges, a cycler or cantrip drawing a known top, and LED cracked under a draw. The goldfish pilot executes exactly that sequence; a step the engine refuses is counted, and the count is zero on these lists.</li>
+<li><strong>Ladder.</strong> A London mulligan to <em>s</em> cards keeps any <em>s</em> of the seven, so “a guaranteed keep exists at <em>s</em>” means some <em>s</em>-card subset has a plan. 200,000 fresh sevens per rule; the chance of reaching a guaranteed hand before the forced 3 is <code>1 − Π_s (1 − P(qualify at s))</code>, and <code>V(s)</code> — the chance of getting there from <em>s</em> cards — is the same product started at <em>s</em>.</li>
+<li><strong>Keep value.</strong> The exact question at <em>s</em> cards is whether this hand is worth more than mulliganing on. For that, a hand’s probability of casting by the cutoff is computed exactly over its own looks — each cantrip, cycler or tutor with every way of paying it, land drops, fetch shuffles, the turn boundary — with the planner deciding every leaf, and the optimal rule is “keep iff the best <em>s</em>-card keep beats V(s−1)”. A cantrip drawn during the game is never cast, which makes these a slight underestimate of the full game (0.2 points at turn 1, measured against the full search). Sampling error about ±1.5 points at 800 sevens.</li>
+<li><strong>Speed.</strong> P(cast on each turn) is the goldfish pilot, 10,000 games, keeping only guaranteed-by-T2 hands down to 3 and playing the forced threes out. The pilot does not use Serum Powder.</li>
+<li><strong>Lists.</strong> <code>tempo-ew</code> — the Eternal Weekend tempo list (2 Street Wraith, 2 Edge of Autumn, no Tutor); <code>tempo-fon</code> — the same with 2 Force of Negation for 2 Tamiyo; <code>turbo</code> — 3 Personal Tutor, 4 Doomsday, 3 Petal, LED, 2 Edge, 3 Wraith; <code>powder</code> — 4 Personal Tutor, 4 Serum Powder, 2 Cabal Ritual, 4 Petal, 3 Wraith, 2 Unmask; <code>powder-duds</code> — the Powder list with its four Tutors replaced by Tamiyo.</li>
+</ul>
+</div>
+<h2 id="is-keep-only-guaranteed-hands-the-right-rule">1 — Is “keep only guaranteed hands” the right rule?</h2>
+<p>Before the ladders, the question they rest on. The optimal keep rule (keep when the hand’s exact probability beats mulliganing) against the guaranteed-only rule, on the same sampled sevens:</p>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 16%" />
+<col style="width: 22%" />
+<col style="width: 22%" />
+<col style="width: 22%" />
+<col style="width: 16%" />
+</colgroup>
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">V(7) optimal</th>
+<th style="text-align: right;">V(7) guaranteed-only</th>
+<th style="text-align: right;">gain</th>
+<th>where the speculative keeps are</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tempo, cast by T1, play (1,646 sevens)</td>
+<td style="text-align: right;">50.8%</td>
+<td style="text-align: right;">50.2%</td>
+<td style="text-align: right;">+0.6</td>
+<td>8% of deals are a four worth &gt; 14%</td>
+</tr>
+<tr>
+<td>turbo, cast by T2, play (800)</td>
+<td style="text-align: right;">76.2%</td>
+<td style="text-align: right;">74.7%</td>
+<td style="text-align: right;">+1.5</td>
+<td>15% of deals are a four worth &gt; 46%</td>
+</tr>
+<tr>
+<td>turbo, cast by T2, draw (800)</td>
+<td style="text-align: right;">80.3%</td>
+<td style="text-align: right;">79.5%</td>
+<td style="text-align: right;">+0.8</td>
+<td>12% of deals are a four worth &gt; 52%</td>
+</tr>
+</tbody>
+</table>
+<p>At seven and six cards the bar for a speculative keep is V(6) or V(5) — 44–69% depending on the list — and only one non-guaranteed seven in a few hundred clears it (a <code>Sea Sea Ponder Brainstorm Doomsday</code> is 63% by T2 on the play; not enough). The speculative keeps that exist are fours: Doomsday + Ritual + a free look at ~29%, Doomsday + Petal + Petal + Brainstorm at 36%, against a mulligan to three worth 14–35%.</p>
+<blockquote>
+<p><strong>Takeaway:</strong> guaranteed-or-mulligan is within two points of optimal at every size on every list measured. The ladders below are that rule; add about two points for the optimal one, nearly all of it at four cards.</p>
+</blockquote>
+<h2 id="guaranteed-hand-ladders">2 — Guaranteed-hand ladders</h2>
+<p><strong>tempo-ew</strong> — P(qualify at s) / V(s), V(s) = chance of reaching a guaranteed hand from s cards:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>cards</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T1 or two-piece</th>
+<th style="text-align: right;">T2 or two-piece</th>
+<th style="text-align: right;">T1 protected</th>
+<th style="text-align: right;">T2 protected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;">12.0% / 47.2%</td>
+<td style="text-align: right;">14.5% / 53.1%</td>
+<td style="text-align: right;">14.8% / 54.9%</td>
+<td style="text-align: right;">16.9% / 59.3%</td>
+<td style="text-align: right;">5.0% / 15.6%</td>
+<td style="text-align: right;">7.6% / 23.8%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">12.0% / 40.0%</td>
+<td style="text-align: right;">14.5% / 45.2%</td>
+<td style="text-align: right;">14.8% / 47.1%</td>
+<td style="text-align: right;">16.9% / 51.0%</td>
+<td style="text-align: right;">5.0% / 11.1%</td>
+<td style="text-align: right;">7.6% / 17.6%</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">12.0% / 31.8%</td>
+<td style="text-align: right;">14.5% / 35.9%</td>
+<td style="text-align: right;">14.8% / 37.9%</td>
+<td style="text-align: right;">16.9% / 41.0%</td>
+<td style="text-align: right;">4.9% / 6.5%</td>
+<td style="text-align: right;">7.2% / 10.9%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">12.0% / 22.5%</td>
+<td style="text-align: right;">14.5% / 25.0%</td>
+<td style="text-align: right;">14.8% / 27.2%</td>
+<td style="text-align: right;">16.9% / 29.0%</td>
+<td style="text-align: right;">1.7% / 1.7%</td>
+<td style="text-align: right;">4.0% / 4.0%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">11.9% / 11.9%</td>
+<td style="text-align: right;">12.2% / 12.2%</td>
+<td style="text-align: right;">14.6% / 14.6%</td>
+<td style="text-align: right;">14.6% / 14.6%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Qualifying sevens by line — T1: T1 100.0% T2 0.0% T3 0.0%; T2: T1 82.9% T2 17.1% T3 0.0%.</li>
+</ul>
+<p><strong>tempo-fon</strong> — P(qualify at s) / V(s), V(s) = chance of reaching a guaranteed hand from s cards:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>cards</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T1 or two-piece</th>
+<th style="text-align: right;">T2 or two-piece</th>
+<th style="text-align: right;">T1 protected</th>
+<th style="text-align: right;">T2 protected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;">12.0% / 47.2%</td>
+<td style="text-align: right;">14.5% / 53.1%</td>
+<td style="text-align: right;">14.8% / 54.9%</td>
+<td style="text-align: right;">16.9% / 59.3%</td>
+<td style="text-align: right;">6.0% / 18.3%</td>
+<td style="text-align: right;">8.6% / 26.3%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">12.0% / 40.0%</td>
+<td style="text-align: right;">14.5% / 45.2%</td>
+<td style="text-align: right;">14.8% / 47.1%</td>
+<td style="text-align: right;">16.9% / 51.0%</td>
+<td style="text-align: right;">6.0% / 13.1%</td>
+<td style="text-align: right;">8.6% / 19.3%</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">12.0% / 31.8%</td>
+<td style="text-align: right;">14.5% / 35.9%</td>
+<td style="text-align: right;">14.8% / 37.9%</td>
+<td style="text-align: right;">16.9% / 41.0%</td>
+<td style="text-align: right;">6.0% / 7.5%</td>
+<td style="text-align: right;">8.1% / 11.7%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">12.0% / 22.5%</td>
+<td style="text-align: right;">14.5% / 25.0%</td>
+<td style="text-align: right;">14.8% / 27.2%</td>
+<td style="text-align: right;">16.9% / 29.0%</td>
+<td style="text-align: right;">1.7% / 1.7%</td>
+<td style="text-align: right;">4.0% / 4.0%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">11.9% / 11.9%</td>
+<td style="text-align: right;">12.2% / 12.2%</td>
+<td style="text-align: right;">14.6% / 14.6%</td>
+<td style="text-align: right;">14.6% / 14.6%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Qualifying sevens by line — T1: T1 100.0% T2 0.0% T3 0.0%; T2: T1 82.9% T2 17.1% T3 0.0%.</li>
+</ul>
+<p><strong>turbo</strong> — P(qualify at s) / V(s), V(s) = chance of reaching a guaranteed hand from s cards:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>cards</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T1 or two-piece</th>
+<th style="text-align: right;">T2 or two-piece</th>
+<th style="text-align: right;">T1 protected</th>
+<th style="text-align: right;">T2 protected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;">14.4% / 52.3%</td>
+<td style="text-align: right;">25.0% / 74.0%</td>
+<td style="text-align: right;">16.7% / 58.5%</td>
+<td style="text-align: right;">27.1% / 77.3%</td>
+<td style="text-align: right;">6.3% / 19.4%</td>
+<td style="text-align: right;">13.5% / 38.3%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">14.4% / 44.4%</td>
+<td style="text-align: right;">25.0% / 65.4%</td>
+<td style="text-align: right;">16.7% / 50.2%</td>
+<td style="text-align: right;">27.1% / 68.9%</td>
+<td style="text-align: right;">6.3% / 13.9%</td>
+<td style="text-align: right;">13.5% / 28.7%</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">14.3% / 35.0%</td>
+<td style="text-align: right;">25.0% / 53.8%</td>
+<td style="text-align: right;">16.7% / 40.2%</td>
+<td style="text-align: right;">27.1% / 57.4%</td>
+<td style="text-align: right;">5.9% / 8.2%</td>
+<td style="text-align: right;">12.2% / 17.5%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">13.6% / 24.2%</td>
+<td style="text-align: right;">24.6% / 38.4%</td>
+<td style="text-align: right;">16.0% / 28.2%</td>
+<td style="text-align: right;">26.6% / 41.6%</td>
+<td style="text-align: right;">2.4% / 2.4%</td>
+<td style="text-align: right;">6.1% / 6.1%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">12.2% / 12.2%</td>
+<td style="text-align: right;">18.3% / 18.3%</td>
+<td style="text-align: right;">14.6% / 14.6%</td>
+<td style="text-align: right;">20.4% / 20.4%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Qualifying sevens by line — T1: T1 100.0% T2 0.0% T3 0.0%; T2: T1 57.4% T2 42.6% T3 0.0%.</li>
+</ul>
+<p><strong>powder</strong> — P(qualify at s) / V(s), V(s) = chance of reaching a guaranteed hand from s cards:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>cards</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T1 or two-piece</th>
+<th style="text-align: right;">T2 or two-piece</th>
+<th style="text-align: right;">T1 protected</th>
+<th style="text-align: right;">T2 protected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;">16.7% / 57.3%</td>
+<td style="text-align: right;">33.4% / 84.2%</td>
+<td style="text-align: right;">22.8% / 71.2%</td>
+<td style="text-align: right;">37.4% / 88.8%</td>
+<td style="text-align: right;">6.9% / 21.2%</td>
+<td style="text-align: right;">15.8% / 42.7%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">16.7% / 48.7%</td>
+<td style="text-align: right;">33.4% / 76.3%</td>
+<td style="text-align: right;">22.8% / 62.7%</td>
+<td style="text-align: right;">37.4% / 82.1%</td>
+<td style="text-align: right;">6.9% / 15.4%</td>
+<td style="text-align: right;">15.8% / 31.9%</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">16.6% / 38.5%</td>
+<td style="text-align: right;">33.4% / 64.3%</td>
+<td style="text-align: right;">22.7% / 51.7%</td>
+<td style="text-align: right;">37.4% / 71.3%</td>
+<td style="text-align: right;">6.3% / 9.1%</td>
+<td style="text-align: right;">13.8% / 19.1%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">15.8% / 26.2%</td>
+<td style="text-align: right;">33.1% / 46.4%</td>
+<td style="text-align: right;">21.9% / 37.5%</td>
+<td style="text-align: right;">37.1% / 54.2%</td>
+<td style="text-align: right;">3.0% / 3.0%</td>
+<td style="text-align: right;">6.2% / 6.2%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">12.4% / 12.4%</td>
+<td style="text-align: right;">19.9% / 19.9%</td>
+<td style="text-align: right;">20.0% / 20.0%</td>
+<td style="text-align: right;">27.2% / 27.2%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Qualifying sevens by line — T1: T1 100.0% T2 0.0% T3 0.0%; T2: T1 50.0% T2 50.0% T3 0.0%.</li>
+</ul>
+<p><strong>powder-duds</strong> — P(qualify at s) / V(s), V(s) = chance of reaching a guaranteed hand from s cards:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>cards</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T1 or two-piece</th>
+<th style="text-align: right;">T2 or two-piece</th>
+<th style="text-align: right;">T1 protected</th>
+<th style="text-align: right;">T2 protected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;">14.8% / 53.9%</td>
+<td style="text-align: right;">20.1% / 64.5%</td>
+<td style="text-align: right;">20.9% / 68.7%</td>
+<td style="text-align: right;">24.1% / 73.5%</td>
+<td style="text-align: right;">6.4% / 20.2%</td>
+<td style="text-align: right;">9.5% / 27.9%</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">14.8% / 45.8%</td>
+<td style="text-align: right;">20.1% / 55.5%</td>
+<td style="text-align: right;">20.9% / 60.5%</td>
+<td style="text-align: right;">24.1% / 65.1%</td>
+<td style="text-align: right;">6.4% / 14.7%</td>
+<td style="text-align: right;">9.5% / 20.4%</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">14.8% / 36.4%</td>
+<td style="text-align: right;">20.1% / 44.3%</td>
+<td style="text-align: right;">20.9% / 50.0%</td>
+<td style="text-align: right;">24.1% / 53.9%</td>
+<td style="text-align: right;">6.1% / 8.9%</td>
+<td style="text-align: right;">8.4% / 12.0%</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">14.8% / 25.4%</td>
+<td style="text-align: right;">20.1% / 30.3%</td>
+<td style="text-align: right;">20.9% / 36.8%</td>
+<td style="text-align: right;">24.1% / 39.3%</td>
+<td style="text-align: right;">3.0% / 3.0%</td>
+<td style="text-align: right;">3.9% / 3.9%</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">12.4% / 12.4%</td>
+<td style="text-align: right;">12.7% / 12.7%</td>
+<td style="text-align: right;">20.0% / 20.0%</td>
+<td style="text-align: right;">20.0% / 20.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+<td style="text-align: right;">0.0% / 0.0%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><p>Qualifying sevens by line — T1: T1 100.0% T2 0.0% T3 0.0%; T2: T1 73.6% T2 26.4% T3 0.0%.</p></li>
+<li><p><strong>V(s)</strong> is the guaranteed-only keep value — the chance of reaching a guaranteed hand when you are about to be dealt <em>s</em> cards: <code>V(s) = q(s) + (1 − q(s))·V(s−1)</code>, V(3) = q(3). A non-guaranteed <em>s</em>-card hand is worth keeping only if its own probability beats V(s−1).</p></li>
+<li><p>The two-piece rule also keeps Doomsday + Dark Ritual with no black source. The protected rules (a usable Daze, a Force with a pitch card, or a strip the line can pay for, see the <a href="../mull-ladder-11-09-26/">earlier page</a> for the definitions) are the one column still computed with the previous solver’s line model rather than the planner.</p></li>
+<li><p>Where these differ from the earlier page it is the planner seeing lines the old solver could not: the turbo list’s LED lines (Tutor, LED, cycle, crack LED under the draw: +1 point of T1 reach), and the Island-before-Swamp Tutor hands.</p></li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> reach-by-3 for a guaranteed turn-2 Doomsday is 53% on the tempo list, 74% on the turbo list and 84% on the Powder list (91% with Powder); for turn 1 it is 47%, 52% and 57% (66% with Powder). Asking for protection as well cuts the turn-1 number to a third (16%, 19%, 21%) and the turn-2 number in half (24%, 38%, 43%).</p>
+</blockquote>
+<h2 id="speed-when-does-doomsday-actually-resolve">3 — Speed: when does Doomsday actually resolve?</h2>
+<p>The pilot under “keep only guaranteed-by-T2, down to 3”, with the forced threes played out; P(cast on that turn), cumulative in brackets.</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 11%" />
+<col style="width: 15%" />
+<col style="width: 15%" />
+<col style="width: 15%" />
+<col style="width: 15%" />
+<col style="width: 15%" />
+</colgroup>
+<thead>
+<tr>
+<th>list</th>
+<th>side</th>
+<th style="text-align: right;">T1</th>
+<th style="text-align: right;">T2</th>
+<th style="text-align: right;">T3</th>
+<th style="text-align: right;">T4</th>
+<th style="text-align: right;">by T4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tempo-ew</td>
+<td>play</td>
+<td style="text-align: right;">44.1%</td>
+<td style="text-align: right;">12.5% (56.6%)</td>
+<td style="text-align: right;">8.5% (65.1%)</td>
+<td style="text-align: right;">7.1%</td>
+<td style="text-align: right;">72.3%</td>
+</tr>
+<tr>
+<td>tempo-ew</td>
+<td>draw</td>
+<td style="text-align: right;">47.6%</td>
+<td style="text-align: right;">13.1% (60.7%)</td>
+<td style="text-align: right;">11.7% (72.4%)</td>
+<td style="text-align: right;">6.5%</td>
+<td style="text-align: right;">78.8%</td>
+</tr>
+<tr>
+<td>turbo</td>
+<td>play</td>
+<td style="text-align: right;">42.3%</td>
+<td style="text-align: right;">33.5% (75.8%)</td>
+<td style="text-align: right;">5.9% (81.7%)</td>
+<td style="text-align: right;">5.1%</td>
+<td style="text-align: right;">86.9%</td>
+</tr>
+<tr>
+<td>turbo</td>
+<td>draw</td>
+<td style="text-align: right;">48.0%</td>
+<td style="text-align: right;">32.1% (80.1%)</td>
+<td style="text-align: right;">7.1% (87.2%)</td>
+<td style="text-align: right;">4.2%</td>
+<td style="text-align: right;">91.3%</td>
+</tr>
+<tr>
+<td>powder</td>
+<td>play</td>
+<td style="text-align: right;">41.1%</td>
+<td style="text-align: right;">43.5% (84.6%)</td>
+<td style="text-align: right;">4.1% (88.7%)</td>
+<td style="text-align: right;">3.4%</td>
+<td style="text-align: right;">92.1%</td>
+</tr>
+<tr>
+<td>powder</td>
+<td>draw</td>
+<td style="text-align: right;">45.6%</td>
+<td style="text-align: right;">41.8% (87.4%)</td>
+<td style="text-align: right;">4.3% (91.7%)</td>
+<td style="text-align: right;">2.5%</td>
+<td style="text-align: right;">94.2%</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The turn-1 column is the T1 ladder’s reach (44–48%) less the few forced threes that cast on turn 1 anyway, plus the on-the-draw card; the turn-2 column is where the lists separate: a second turn is worth 12 points to the tempo list and 42 to the Powder list, whose kept hands are half Tutor lines.</li>
+<li>Turns 3 and 4 are the forced threes and the rare guaranteed hand that slipped (the pilot casts 100% of the kept guaranteed hands by their turn; the counter of refused plan steps is zero in these runs).</li>
+<li>The pilot does not use Serum Powder; the Powder list’s speed with Powder is the ladder’s +6 points at turn 2 and +9 at turn 1 on top of these, concentrated in the turn-1 column.</li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> against a turn-3 clock, keeping guaranteed-by-T2 hands lands Doomsday by turn 2 in 57% of games on the play with the tempo list, 76% with the turbo list and 85% (≈91% with Powder) with the Powder list; on the draw, 61%, 80% and 87%.</p>
+</blockquote>
+<h2 id="serum-powder">4 — Serum Powder</h2>
+<p>The mulligan process with Powder, as the rules order it: after <em>k</em> mulligans you draw seven, put <em>k</em> cards on the bottom first — here the ones most worth keeping in the deck (an Oracle, Doomsday, rituals, Petal, Tutor, Sea), never the Powder — then exile the remaining 7 − <em>k</em> and draw that many from the unseen library. The exiled cards stay out for the game; the bottomed ones return on a later mulligan; a powdered hand is kept as dealt or mulliganed. Powdering the last Oracle is never done. At a seven that does not qualify, powdering and mulliganing are compared by their continuation values, each estimated from 100 sampled hands of its own library. 20,000 deals per start size.</p>
+<p><strong>Guaranteed by turn 2</strong> — P(reach a guaranteed hand) from each starting size:</p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>start</th>
+<th style="text-align: right;">powder list, with Powder</th>
+<th style="text-align: right;">without</th>
+<th style="text-align: right;">lift</th>
+<th style="text-align: right;">duds for Tutors, with Powder</th>
+<th style="text-align: right;">without</th>
+<th style="text-align: right;">lift</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;"><strong>90.7%</strong></td>
+<td style="text-align: right;">84.4%</td>
+<td style="text-align: right;">+6.2</td>
+<td style="text-align: right;">73.9%</td>
+<td style="text-align: right;">64.3%</td>
+<td style="text-align: right;">+9.6</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">82.7%</td>
+<td style="text-align: right;">76.6%</td>
+<td style="text-align: right;">+6.2</td>
+<td style="text-align: right;">62.7%</td>
+<td style="text-align: right;">56.4%</td>
+<td style="text-align: right;">+6.3</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">70.0%</td>
+<td style="text-align: right;">64.7%</td>
+<td style="text-align: right;">+5.4</td>
+<td style="text-align: right;">49.0%</td>
+<td style="text-align: right;">44.8%</td>
+<td style="text-align: right;">+4.1</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">48.3%</td>
+<td style="text-align: right;">46.8%</td>
+<td style="text-align: right;">+1.5</td>
+<td style="text-align: right;">31.9%</td>
+<td style="text-align: right;">30.6%</td>
+<td style="text-align: right;">+1.3</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">19.8%</td>
+<td style="text-align: right;">20.1%</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">12.3%</td>
+<td style="text-align: right;">12.7%</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Guaranteed by turn 1:</strong></p>
+<table>
+<colgroup>
+<col style="width: 11%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>start</th>
+<th style="text-align: right;">powder list, with Powder</th>
+<th style="text-align: right;">without</th>
+<th style="text-align: right;">lift</th>
+<th style="text-align: right;">duds for Tutors, with Powder</th>
+<th style="text-align: right;">without</th>
+<th style="text-align: right;">lift</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td style="text-align: right;"><strong>65.8%</strong></td>
+<td style="text-align: right;">57.2%</td>
+<td style="text-align: right;">+8.6</td>
+<td style="text-align: right;">62.5%</td>
+<td style="text-align: right;">53.7%</td>
+<td style="text-align: right;">+8.8</td>
+</tr>
+<tr>
+<td>6</td>
+<td style="text-align: right;">55.2%</td>
+<td style="text-align: right;">48.6%</td>
+<td style="text-align: right;">+6.6</td>
+<td style="text-align: right;">53.1%</td>
+<td style="text-align: right;">45.7%</td>
+<td style="text-align: right;">+7.4</td>
+</tr>
+<tr>
+<td>5</td>
+<td style="text-align: right;">42.2%</td>
+<td style="text-align: right;">38.4%</td>
+<td style="text-align: right;">+3.8</td>
+<td style="text-align: right;">40.2%</td>
+<td style="text-align: right;">36.3%</td>
+<td style="text-align: right;">+3.9</td>
+</tr>
+<tr>
+<td>4</td>
+<td style="text-align: right;">27.2%</td>
+<td style="text-align: right;">26.1%</td>
+<td style="text-align: right;">+1.1</td>
+<td style="text-align: right;">26.3%</td>
+<td style="text-align: right;">25.2%</td>
+<td style="text-align: right;">+1.1</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align: right;">12.8%</td>
+<td style="text-align: right;">12.4%</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">12.4%</td>
+<td style="text-align: right;">12.4%</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>From seven, with Powder, the process stops at 7: 45%, 6: 23%, 5: 12%, 4: 7%, forced 3: 3% (T2 rule). Powders per deal: 0.62 (T2) and 0.87 (T1); of the non-guaranteed sevens holding a Powder, roughly a quarter decline it because the mulligan reads better — a seven at <em>k</em> = 0 with two or three Doomsdays or rituals in it, where nothing can be bottomed — and about 1% are blocked by the last-Oracle rule.</li>
+<li>Powder is worth 6 points of reach at T2 and 9 at T1, fading toward the floor: a 4-card powdered hand with no subset choice rarely beats mulliganing to a chosen three of seven.</li>
+<li>The Tutors are the bigger card by far at T2 (+20 points of reach without Powder, +17 with) and almost irrelevant at T1 (+3.5): a turn-1 Tutor line needs the Tutor, a blue source, a same-turn draw and the Doomsday mana all at once.</li>
+</ul>
+<div class="hands">
+<p>Two sequences from the simulation, the second showing the k = 1 bottoming:</p>
+<pre><code>7 [Ritual Sea Sea Brainstorm Sewers Powder LED]
+  powder? exile all 7: P(powder) 83.9% vs P(mull) 78.3% → POWDER
+powdered 7 [Daze FoW Doomsday Sea PT Wraith PT]         one land: no line → mulligan → 6
+6 [Delta Cavern Petal Powder Edge Doomsday Unmask]
+  powder? bottom [Doomsday], exile the other six: 81.1% vs 59.5% → POWDER
+powdered 6 [Powder FoW Strand Ritual Doomsday Petal] → KEEP (Strand→Sea, Ritual, Doomsday on turn 1)</code></pre>
+</div>
+<blockquote>
+<p><strong>Takeaway:</strong> on the Powder list, mulliganing to a guaranteed turn-2 Doomsday succeeds 91 games in 100 (84 without Powder); to a guaranteed turn 1, 66 (57 without).</p>
+</blockquote>
+
+  <footer>
+    <a href="../../">Doomsday tools</a> · <a href="../">Writeups</a> ·
+    <a href="../../goldfish/">Goldfish simulator</a> ·
+    <a href="https://github.com/boryas/libmtg">github.com/boryas/libmtg</a>
+  </footer>
+</div>
+</body>
+</html>

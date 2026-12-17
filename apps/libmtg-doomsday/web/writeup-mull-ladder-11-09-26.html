@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How deep is the well? Mulliganing to a fast Doomsday — Doomsday writeups</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #1a1a2e; color: #e0e0e0; font-family: 'Segoe UI', system-ui, sans-serif;
+      line-height: 1.6; padding: 1.5rem; }
+    .wrap { max-width: 48rem; margin: 0 auto; }
+    a { color: #5dade2; }
+    .nav { font-size: 0.8rem; margin-bottom: 1.5rem; }
+    .nav a { text-decoration: none; }
+    h1 { font-size: 1.5rem; color: #5dade2; margin-bottom: 0.4rem; letter-spacing: 0.02em; }
+    h2 { font-size: 1.1rem; color: #5dade2; margin: 2rem 0 0.6rem; padding-top: 1rem;
+      border-top: 1px solid #0f3460; }
+    h3 { font-size: 1rem; color: #c8c8d4; margin: 1.2rem 0 0.4rem; }
+    p { margin: 0.7rem 0; }
+    ul, ol { margin: 0.5rem 0 0.5rem 1.4rem; }
+    li { margin: 0.25rem 0; }
+    hr { border: 0; height: 0; margin: 0; }
+    code { background: #111a2e; padding: 0 4px; border-radius: 3px; color: #9fd0ee; font-size: 0.9em; }
+    pre { background: #111a2e; border: 1px solid #0f3460; border-radius: 6px; padding: 0.7rem 1rem;
+      font-size: 0.85rem; line-height: 1.45; overflow-x: auto; margin: 0.8rem 0; color: #c8d8e8; }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    em { color: #c8c8d4; }
+    table { border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; min-width: 18rem; }
+    th, td { padding: 0.35rem 0.9rem; text-align: left; border-bottom: 1px solid #0f3460; }
+    th { color: #888; font-weight: normal; }
+    td[style*="right"] { color: #f5b041; font-weight: bold; font-variant-numeric: tabular-nums; }
+    td[style*="center"] { color: #9aa; font-variant-numeric: tabular-nums; text-align: right !important; }
+    .hands table { font-size: 0.82rem; }
+    .hands td { color: #c8c8d4; }
+    blockquote { background: #16213e; border-left: 3px solid #5dade2; border-radius: 0 6px 6px 0;
+      padding: 0.3rem 1rem; margin: 1rem 0; }
+    blockquote strong { color: #f5b041; }
+    .howto { background: #16213e; border: 1px solid #0f3460; border-radius: 8px;
+      padding: 0.6rem 1rem; margin: 1.25rem 0; font-size: 0.9rem; }
+    .vocab { font-size: 0.88rem; color: #c8c8d4; }
+    .vocab strong { color: #e0e0e0; }
+    details { margin: 1.5rem 0; font-size: 0.85rem; color: #c8c8d4; }
+    summary { cursor: pointer; color: #5dade2; font-size: 0.95rem; }
+    footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #0f3460;
+      color: #666; font-size: 0.78rem; }
+    footer a { color: #777; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="../../">&larr; Doomsday</a> &nbsp;·&nbsp; <a href="../">Writeups</a> &nbsp;·&nbsp; <a href="../../goldfish/">Goldfish simulator</a></div>
+
+  <h1>How deep is the well? Mulliganing to a fast Doomsday</h1>
+
+<p>Against a deck that kills or locks you by turn 3, Doomsday’s game plan narrows to one question: can I mulligan into a hand that casts Doomsday on turn 1 or 2, and how often will that be there? This article measures that for the Eternal Weekend tempo list (4 cyclers: 2 Street Wraith, 2 Edge of Autumn), for the same list with 2 Force of Negation in place of 2 Tamiyo, and for a 3-Tutor turbo list. Mulligans are allowed all the way down to 3 cards.</p>
+<p>Three keep rules, in increasing order of ambition:</p>
+<ol type="1">
+<li><strong>Deterministic</strong> — keep a hand that casts Doomsday by turn T with no draws at all (T = 1 or 2).</li>
+<li><strong>Deterministic or two-piece</strong> — also keep Doomsday + Dark Ritual with no black source, gambling on drawing a land or Petal.</li>
+<li><strong>Deterministic and protected</strong> — the guaranteed line must come with a usable Daze, a Force with a pitch card, or a Thoughtseize/Duress the line can also pay for.</li>
+</ol>
+<div class="howto">
+<p><strong>How to read these numbers</strong></p>
+<ul>
+<li><strong>The ladder.</strong> A London mulligan to <em>s</em> cards lets you keep any <em>s</em> of the seven you see, so “a qualifying hand exists at size <em>s</em>” means some <em>s</em>-card subset passes the rule. For each rule the solver tests 200,000 fresh sevens at every size from 7 down to 3; <code>P(qualify at s)</code> is the chance a fresh seven contains a qualifying <em>s</em>-card keep. Each mulligan is a fresh shuffle, so the chance of reaching a qualifying hand before being forced to keep 3 is <code>1 − Π_s (1 − P(qualify at s))</code>, and <code>P(stop at s)</code> is the share of games that end up keeping exactly <em>s</em> cards.</li>
+<li><strong>Deterministic</strong> means the solver proves the line with the cards in hand (land-drop timing, taplands, Petal and Ritual as one-shots, Personal Tutor staging Doomsday for the next draw). No draws, so play/draw does not matter to the ladder.</li>
+<li><strong>The stochastic half</strong> — what a kept hand then does with its real draws and cantrips — is measured by the goldfish pilot, 5000 games per cell, cutoff turn 2, on the play and on the draw separately. Sampling error at 5000 games is about ±0.7 points.</li>
+<li>The lists are <code>tempo-ew</code> (the EW list), <code>tempo-ew-fon</code> (−2 Tamiyo +2 Force of Negation), and <code>turbo-v5</code> (3 Personal Tutor, 1 Cabal Ritual, 3 Street Wraith, 2 Theorist’s Proxy). Edge of Autumn and Theorist’s Proxy are blanks to the engine; LED is never cracked. All three are small lower-bound biases on the stochastic numbers and do not touch the ladders.</li>
+</ul>
+</div>
+<div class="vocab">
+<p><strong>Vocabulary.</strong></p>
+<ul>
+<li><strong>Deterministic T1 / T2:</strong> Doomsday resolves on that turn using only the cards in hand. T1 lines: Doomsday + Dark Ritual + a black source (Underground Sea, Swamp, a fetch, or a Petal); Doomsday + land + two Petals; land + Petal + Cabal Ritual; and the tutor line that draws its own card — land → Personal Tutor → cycle Street Wraith (or Petal → Ponder/Brainstorm/Consider) → Petal → Ritual → Doomsday. T2 adds Doomsday + two lands + Petal, a tapland (Undercity Sewers) played on turn 1, and the ordinary tutor line: Personal Tutor off a blue source on turn 1, draw Doomsday on turn 2, cast it with Sea + Ritual or three mana.</li>
+<li><strong>Two-piece:</strong> Doomsday and a Dark Ritual in hand with no black source; the land or Petal has to be drawn.</li>
+<li><strong>Protected</strong> (any one suffices): <strong>Daze</strong> with Island access — an Island-typed land or a fetch that finds one; the line’s own Underground Sea counts (tap it for the cast, bounce it to Daze). <strong>Force</strong> of Will/Negation with a blue nonland card to pitch that the line does not spend (a tutor line’s Personal Tutor is spent). <strong>Strip:</strong> Thoughtseize or Duress with a spare black mana the line can pay no later than the Doomsday turn — four black on the cast turn (land or Petal → Ritual → Thoughtseize → Ritual → Doomsday is a protected T1), or a black land tapped for it on an earlier turn. A strip can push the Doomsday back a turn (Thoughtseize turn 1, Doomsday turn 2) and is counted at the first turn it fits.</li>
+</ul>
+</div>
+<h2 id="question-1-how-often-can-the-tempo-list-mulligan-into-a-deterministic-doomsday">Question 1 — How often can the tempo list mulligan into a deterministic Doomsday?</h2>
+<p><code>P(qualify)</code> is the chance a fresh seven holds a qualifying keep of that size; <code>P(stop)</code> is the share of games that keep at that size under “mulligan until you find one”.</p>
+<table>
+<colgroup>
+<col style="width: 15%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Tempo EW</th>
+<th style="text-align: right;">T1: P(qualify)</th>
+<th style="text-align: right;">T1: P(stop)</th>
+<th style="text-align: right;">T2: P(qualify)</th>
+<th style="text-align: right;">T2: P(stop)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7 cards</td>
+<td style="text-align: right;">12.1%</td>
+<td style="text-align: right;">12.1%</td>
+<td style="text-align: right;">14.6%</td>
+<td style="text-align: right;">14.6%</td>
+</tr>
+<tr>
+<td>6 cards</td>
+<td style="text-align: right;">12.1%</td>
+<td style="text-align: right;">10.6%</td>
+<td style="text-align: right;">14.6%</td>
+<td style="text-align: right;">12.4%</td>
+</tr>
+<tr>
+<td>5 cards</td>
+<td style="text-align: right;">12.1%</td>
+<td style="text-align: right;">9.3%</td>
+<td style="text-align: right;">14.6%</td>
+<td style="text-align: right;">10.6%</td>
+</tr>
+<tr>
+<td>4 cards</td>
+<td style="text-align: right;">12.1%</td>
+<td style="text-align: right;">8.2%</td>
+<td style="text-align: right;">14.6%</td>
+<td style="text-align: right;">9.1%</td>
+</tr>
+<tr>
+<td>3 cards</td>
+<td style="text-align: right;">11.9%</td>
+<td style="text-align: right;">7.1%</td>
+<td style="text-align: right;">12.2%</td>
+<td style="text-align: right;">6.5%</td>
+</tr>
+<tr>
+<td><strong>reach before the forced 3</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>47.3%</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>53.2%</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>About one seven in eight (12.1%) is a turn-1 Doomsday with no help from the draw. Five looks at it (7, 6, 5, 4, 3) compound to <strong>47%</strong>. The hand size barely matters because the lines are 3 cards (Doomsday, Ritual, source); only the 4-card Doomsday + land + Petal + Petal line drops out at 3.</li>
+<li>Asking for turn 2 instead of turn 1 adds surprisingly little: 14.6% of sevens, <strong>53%</strong> down the ladder. On this list a deterministic T2 that is not already a T1 is almost always Doomsday + two lands + Petal (17% of the T2 keeps). There is no Personal Tutor to make turn 2 a different kind of turn.</li>
+<li>The closed form checks out: 1 − 0.879⁴ × 0.881 = 47.3%.</li>
+</ul>
+<p>Realized by the goldfish pilot under these mulligans (cutoff T2, keep any 3):</p>
+<table>
+<colgroup>
+<col style="width: 15%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Tempo EW</th>
+<th style="text-align: right;">T1 play</th>
+<th style="text-align: right;">T2 play</th>
+<th style="text-align: right;">T1 draw</th>
+<th style="text-align: right;">T2 draw</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>keep deterministic T1</td>
+<td style="text-align: right;">46.4%</td>
+<td style="text-align: right;">50.9%</td>
+<td style="text-align: right;">49.3%</td>
+<td style="text-align: right;">56.2%</td>
+</tr>
+<tr>
+<td>keep deterministic T2</td>
+<td style="text-align: right;">45.2%</td>
+<td style="text-align: right;">57.5%</td>
+<td style="text-align: right;">49.2%</td>
+<td style="text-align: right;">62.6%</td>
+</tr>
+<tr>
+<td><em>Realistic mulligan (reference)</em></td>
+<td style="text-align: right;"><em>18.2%</em></td>
+<td style="text-align: right;"><em>37.8%</em></td>
+<td style="text-align: right;"><em>23.6%</em></td>
+<td style="text-align: right;"><em>43.6%</em></td>
+</tr>
+</tbody>
+</table>
+<p>The realized T1 rate matches the ladder (46–47%); the extra points by T2 are the forced 3-card keeps getting there anyway (the pilot still plays them out).</p>
+<blockquote>
+<p><strong>Takeaway:</strong> Mulliganing the tempo list to 3 for a guaranteed Doomsday finds one about half the time: 47% for turn 1, 53% for turn 2. The other half of your games you are keeping three random cards.</p>
+</blockquote>
+<h2 id="question-2-is-the-two-piece-keep-worth-it">Question 2 — Is the two-piece keep worth it?</h2>
+<p>A seven with Doomsday + Dark Ritual and no black source needs one of 15 cards (13 black lands, 2 Petals) to show up. Replaying 500 such hands (each 20 games) with the real pilot — cantrips and Street Wraith cycles included:</p>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 26%" />
+<col style="width: 26%" />
+<col style="width: 26%" />
+</colgroup>
+<thead>
+<tr>
+<th>Doomsday + Ritual, no source</th>
+<th style="text-align: right;">P(cast by T1) on the draw</th>
+<th style="text-align: right;">P(cast by T2) on the play</th>
+<th style="text-align: right;">P(cast by T2) on the draw</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tempo EW</td>
+<td style="text-align: right;">44%</td>
+<td style="text-align: right;">48%</td>
+<td style="text-align: right;">66%</td>
+</tr>
+<tr>
+<td>Tempo EW (FoN)</td>
+<td style="text-align: right;">44%</td>
+<td style="text-align: right;">47%</td>
+<td style="text-align: right;">66%</td>
+</tr>
+<tr>
+<td>Turbo</td>
+<td style="text-align: right;">32%</td>
+<td style="text-align: right;">52%</td>
+<td style="text-align: right;">69%</td>
+</tr>
+</tbody>
+</table>
+<p>The single natural draw is 28% (15/53); the rest is Street Wraith cycles and, once a land is found, cantrips off it. Turbo’s turn-1 number is lower because its two-piece hands include Cabal Ritual, which needs two mana.</p>
+<p>Adding the two-piece keep to the ladder raises the reach rate (tempo T1: 47.3% → 55.0%; T2: 53.2% → 59.3%) but barely moves the realized speed:</p>
+<table>
+<thead>
+<tr>
+<th>Tempo EW</th>
+<th style="text-align: right;">T1 play</th>
+<th style="text-align: right;">T2 play</th>
+<th style="text-align: right;">T1 draw</th>
+<th style="text-align: right;">T2 draw</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>deterministic T1</td>
+<td style="text-align: right;">46.4%</td>
+<td style="text-align: right;">50.9%</td>
+<td style="text-align: right;">49.3%</td>
+<td style="text-align: right;">56.2%</td>
+</tr>
+<tr>
+<td>deterministic T1 <strong>or</strong> two-piece</td>
+<td style="text-align: right;">45.6%</td>
+<td style="text-align: right;">52.0%</td>
+<td style="text-align: right;">49.0%</td>
+<td style="text-align: right;">57.3%</td>
+</tr>
+<tr>
+<td>deterministic T2</td>
+<td style="text-align: right;">45.2%</td>
+<td style="text-align: right;">57.5%</td>
+<td style="text-align: right;">49.2%</td>
+<td style="text-align: right;">62.6%</td>
+</tr>
+<tr>
+<td>deterministic T2 <strong>or</strong> two-piece</td>
+<td style="text-align: right;">42.3%</td>
+<td style="text-align: right;">55.4%</td>
+<td style="text-align: right;">47.5%</td>
+<td style="text-align: right;">61.3%</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Takeaway:</strong> Keeping Doomsday + Ritual and hoping is roughly break-even on speed: a ~48% shot at turn 2 on the play is about what the next mulligan is worth (the ladder reach from one size down plus the forced-3 luck). On the draw it is a small gain (66%); against a turn-1 deterministic bar it is neutral; against a turn-2 bar it is slightly worse, because it displaces mulligans that would have found a real T2.</p>
+</blockquote>
+<h2 id="question-3-a-fast-and-protected-doomsday">Question 3 — A fast <em>and</em> protected Doomsday</h2>
+<p>Same ladder, but the deterministic line must also hold a usable Daze, Force, or strip.</p>
+<table>
+<colgroup>
+<col style="width: 15%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Tempo EW, protected</th>
+<th style="text-align: right;">T1: P(qualify)</th>
+<th style="text-align: right;">T1: P(stop)</th>
+<th style="text-align: right;">T2: P(qualify)</th>
+<th style="text-align: right;">T2: P(stop)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7 cards</td>
+<td style="text-align: right;">4.9%</td>
+<td style="text-align: right;">4.9%</td>
+<td style="text-align: right;">7.6%</td>
+<td style="text-align: right;">7.6%</td>
+</tr>
+<tr>
+<td>6 cards</td>
+<td style="text-align: right;">4.9%</td>
+<td style="text-align: right;">4.7%</td>
+<td style="text-align: right;">7.6%</td>
+<td style="text-align: right;">7.0%</td>
+</tr>
+<tr>
+<td>5 cards</td>
+<td style="text-align: right;">4.9%</td>
+<td style="text-align: right;">4.4%</td>
+<td style="text-align: right;">7.2%</td>
+<td style="text-align: right;">6.2%</td>
+</tr>
+<tr>
+<td>4 cards</td>
+<td style="text-align: right;">1.7%</td>
+<td style="text-align: right;">1.5%</td>
+<td style="text-align: right;">4.0%</td>
+<td style="text-align: right;">3.2%</td>
+</tr>
+<tr>
+<td>3 cards</td>
+<td style="text-align: right;">0.0%</td>
+<td style="text-align: right;">0.0%</td>
+<td style="text-align: right;">0.0%</td>
+<td style="text-align: right;">0.0%</td>
+</tr>
+<tr>
+<td><strong>reach before the forced 3</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>15.5%</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>24.0%</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Protection costs about 60% of the deterministic hands: 12.1% → 4.9% at seven for turn 1, 14.6% → 7.6% for turn 2. A protected line is at least 4 cards (Doomsday, Ritual, source, Daze) and a Force line is 5, so the ladder dies at 4 and 3 cards.</li>
+<li>What the protection is, among protected sevens (overlapping): T1 keeps — Force 64%, Daze 35%, strip 11%; T2 keeps — Force 49%, Daze 27%, strip 32%. Allowing turn 2 is what lets Thoughtseize in (turn-1 strip, turn-2 Doomsday).</li>
+</ul>
+<div class="hands">
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Hand (tempo EW)</th>
+<th>Line</th>
+<th>Protected?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sea, Consider, Unearth, Delta, Doomsday, Petal, Delta</td>
+<td>T2: Sea + Delta + Petal</td>
+<td>no — mull</td>
+</tr>
+<tr>
+<td>Tamiyo, Ritual, Doomsday, Sea, Ritual, Ponder, Thoughtseize</td>
+<td>T1</td>
+<td>strip: Ritual into Ritual makes five black, Thoughtseize and Doomsday both on T1</td>
+</tr>
+<tr>
+<td>Flats, FoW, Doomsday, Ritual, FoW, Daze, Delta</td>
+<td>T1</td>
+<td>Daze + Force</td>
+</tr>
+<tr>
+<td>Sewers, Petal, Doomsday, FoW, Tamiyo, Daze, Petal</td>
+<td>T2: Sewers T1, Petal + Petal T2</td>
+<td>Daze + Force (pitch Tamiyo)</td>
+</tr>
+<tr>
+<td>Ritual, Petal, Daze, Doomsday, Swamp, Brainstorm, FoW</td>
+<td>T1</td>
+<td>Force (pitch Brainstorm or Daze); no Island for Daze</td>
+</tr>
+<tr>
+<td>Ritual, Thoughtseize, Petal, Doomsday, Thoughtseize, Delta, Delta</td>
+<td>T1</td>
+<td>strip: Sea → Ritual, Petal → Thoughtseize, BBBB on T1</td>
+</tr>
+<tr>
+<td>Doomsday, Flow State, Wraith, Ritual, FoW, Sewers, Flow State</td>
+<td>T2</td>
+<td>Force</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Realized (cutoff T2, keep any 3): tempo keep-protected-T2 casts by turn 2 in 36.0% of games on the play / 42.7% on the draw — the 24% protected ladder plus what the forced threes manage.</p>
+<blockquote>
+<p><strong>Takeaway:</strong> “Fast and protected” is a one-in-four proposition even mulliganing to 3: 15% for turn 1, 24% for turn 2. Three quarters of the time the choice is between a naked fast hand and a slow one.</p>
+</blockquote>
+<h2 id="question-4-two-force-of-negation-for-two-tamiyo">Question 4 — Two Force of Negation for two Tamiyo</h2>
+<p>Tamiyo is a blue card (a Force pitch) but not protection; Force of Negation is both. Everything without protection in the rule is identical by construction (the two cards are equally blank to the mana solver), so only the protected ladder moves:</p>
+<table>
+<thead>
+<tr>
+<th>Protected ladder</th>
+<th style="text-align: right;">T1 reach</th>
+<th style="text-align: right;">T2 reach</th>
+<th style="text-align: right;">T1 at seven</th>
+<th style="text-align: right;">T2 at seven</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tempo EW</td>
+<td style="text-align: right;">15.5%</td>
+<td style="text-align: right;">24.0%</td>
+<td style="text-align: right;">4.9%</td>
+<td style="text-align: right;">7.6%</td>
+</tr>
+<tr>
+<td>Tempo EW, −2 Tamiyo +2 FoN</td>
+<td style="text-align: right;">18.2%</td>
+<td style="text-align: right;">26.4%</td>
+<td style="text-align: right;">6.0%</td>
+<td style="text-align: right;">8.7%</td>
+</tr>
+</tbody>
+</table>
+<p>Realized protected-T2 keeps by turn 2: 37.3% play / 43.8% draw (vs 36.0 / 42.7). Among the protected sevens, Force carries 73% of the T1 keeps (was 64%).</p>
+<blockquote>
+<p><strong>Takeaway:</strong> The swap buys about +2.7 points of “fast and protected” reach for turn 1 and +2.4 for turn 2 — a sixth more protected fast hands — at zero cost to raw speed. Whether that beats Tamiyo’s value in the games where you are not racing is the question this metric does not ask.</p>
+</blockquote>
+<h2 id="question-5-the-turbo-list">Question 5 — The turbo list</h2>
+<p>3 Personal Tutor, 4 Dark Ritual + 1 Cabal Ritual, 2 Petal, 3 Street Wraith, no Tamiyo or Murktide.</p>
+<table>
+<thead>
+<tr>
+<th>Turbo</th>
+<th style="text-align: right;">T1: P(qualify)</th>
+<th style="text-align: right;">T1: P(stop)</th>
+<th style="text-align: right;">T2: P(qualify)</th>
+<th style="text-align: right;">T2: P(stop)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7 cards</td>
+<td style="text-align: right;">12.6%</td>
+<td style="text-align: right;">12.6%</td>
+<td style="text-align: right;">23.8%</td>
+<td style="text-align: right;">23.8%</td>
+</tr>
+<tr>
+<td>6 cards</td>
+<td style="text-align: right;">12.6%</td>
+<td style="text-align: right;">11.0%</td>
+<td style="text-align: right;">23.8%</td>
+<td style="text-align: right;">18.1%</td>
+</tr>
+<tr>
+<td>5 cards</td>
+<td style="text-align: right;">12.5%</td>
+<td style="text-align: right;">9.6%</td>
+<td style="text-align: right;">23.8%</td>
+<td style="text-align: right;">13.8%</td>
+</tr>
+<tr>
+<td>4 cards</td>
+<td style="text-align: right;">12.4%</td>
+<td style="text-align: right;">8.1%</td>
+<td style="text-align: right;">23.8%</td>
+<td style="text-align: right;">10.5%</td>
+</tr>
+<tr>
+<td>3 cards</td>
+<td style="text-align: right;">11.8%</td>
+<td style="text-align: right;">6.9%</td>
+<td style="text-align: right;">17.9%</td>
+<td style="text-align: right;">6.1%</td>
+</tr>
+<tr>
+<td><strong>reach before the forced 3</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>48.4%</strong></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"><strong>72.3%</strong></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Turbo, all rules</th>
+<th style="text-align: right;">reach, T1</th>
+<th style="text-align: right;">reach, T2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>deterministic</td>
+<td style="text-align: right;">48.4%</td>
+<td style="text-align: right;">72.3%</td>
+</tr>
+<tr>
+<td>deterministic or two-piece</td>
+<td style="text-align: right;">62.0%</td>
+<td style="text-align: right;">78.6%</td>
+</tr>
+<tr>
+<td>deterministic and protected</td>
+<td style="text-align: right;">15.6%</td>
+<td style="text-align: right;">33.7%</td>
+</tr>
+</tbody>
+</table>
+<p>Realized (cutoff T2, keep any 3):</p>
+<table>
+<colgroup>
+<col style="width: 15%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Turbo</th>
+<th style="text-align: right;">T1 play</th>
+<th style="text-align: right;">T2 play</th>
+<th style="text-align: right;">T1 draw</th>
+<th style="text-align: right;">T2 draw</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>keep deterministic T1</td>
+<td style="text-align: right;">47.4%</td>
+<td style="text-align: right;">53.2%</td>
+<td style="text-align: right;">51.1%</td>
+<td style="text-align: right;">61.2%</td>
+</tr>
+<tr>
+<td>keep deterministic T2</td>
+<td style="text-align: right;">38.3%</td>
+<td style="text-align: right;">74.1%</td>
+<td style="text-align: right;">43.5%</td>
+<td style="text-align: right;">78.8%</td>
+</tr>
+<tr>
+<td>keep deterministic T2 or two-piece</td>
+<td style="text-align: right;">36.2%</td>
+<td style="text-align: right;">72.5%</td>
+<td style="text-align: right;">43.6%</td>
+<td style="text-align: right;">77.5%</td>
+</tr>
+<tr>
+<td>keep deterministic T2, protected</td>
+<td style="text-align: right;">22.1%</td>
+<td style="text-align: right;">44.5%</td>
+<td style="text-align: right;">28.6%</td>
+<td style="text-align: right;">53.4%</td>
+</tr>
+<tr>
+<td><em>Realistic mulligan (reference)</em></td>
+<td style="text-align: right;"><em>18.8%</em></td>
+<td style="text-align: right;"><em>49.9%</em></td>
+<td style="text-align: right;"><em>22.4%</em></td>
+<td style="text-align: right;"><em>56.8%</em></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Turn 1 is nearly the same well as tempo (12.6% at seven vs 12.1%, 48% down the ladder): a turn-1 Doomsday is Ritual + source + Doomsday in both decks. The Tutor adds only the five-card line that draws its own card (Tutor + blue source + Wraith or cantrip-plus-Petal + Petal + Ritual): +0.2 points at seven, and nothing at four cards where it no longer fits. Cabal Ritual adds another +0.3 (land + Petal + Cabal).</li>
+<li>Turn 2 is a different deck. Nearly half (48%) of turbo’s deterministic T2 keeps are Tutor lines, and the ladder reaches a guaranteed T2 in <strong>72%</strong> of games against tempo’s 53%. The T2 well stays deep down to 4 cards (23.8%) because Tutor + blue source + Ritual is a 3-card line.</li>
+<li>Protected T2 reaches 34% (tempo 24%): more deterministic hands means more of them come with a free Force or Daze alongside.</li>
+<li>The two-piece keep is again neutral-to-negative on realized speed for the T2 bar (74.1 → 72.5 on the play).</li>
+</ul>
+<blockquote>
+<p><strong>Takeaway:</strong> For turn 1 the two lists are the same deck. For turn 2 the Tutors turn a coin flip into three-in-four: 72% of games find a guaranteed turn-2 Doomsday mulliganing to 3, and a third of games find one with protection.</p>
+</blockquote>
+<h2 id="conclusion">Conclusion</h2>
+<p>Mulliganing to 3 for a guaranteed Doomsday, the tempo list gets there 47% of the time for turn 1 and 53% for turn 2; demanding protection with it drops those to 15% and 24%, and two Force of Negation for two Tamiyo lifts the protected numbers to 18% and 26%. Keeping Doomsday + Ritual without a source is a coin flip to hit by turn 2 on the play (two-in-three on the draw) and is about break-even against simply mulliganing again. The turbo list’s Tutors barely touch turn 1 (48%) but make a guaranteed turn 2 a 72% proposition, 34% with protection.</p>
+<details>
+<summary>
+Method footnotes (optional, for the curious)
+</summary>
+<ul>
+<li>Ladders: <code>dd-goldfish --deck list.txt --ladder det1,det2,det1+2p,det2+prot --deals 200000 --floor 3</code>. The keep check enumerates the subsets of the seven exactly (the rules are monotone in the hand, so a failing size ends the search); <code>LADDER_SHOW=n</code> prints sample verdicts. Realized runs: <code>--mull-mode ladder --ladder-rule det2+prot --floor 3 --cutoff 2 --play|--draw</code>; the pilot bottoms to the best qualifying subset (guaranteed line first, then looks, then protection). The two-piece replay is <code>--two-piece-sim</code>.</li>
+<li>Protection checks live in the solver (<code>deterministic_protected_cast</code>): Daze needs Island access, Force a blue nonland pitch the line does not spend, a strip a spare <code>{B}</code> composed into the line’s mana schedule. Daze returning the line’s own Sea after the mana is floated is counted as usable.</li>
+<li>Three pilot/solver fixes came out of auditing deterministic-but-failed games, all affecting the turbo list most: a tapland is now played in the early slot of a two-land line (Sewers turn 1, fetch turn 2); a Personal Tutor’s pip source and a tapland can no longer share the turn-1 land drop (the solver had double-booked it; −0.2 points on turbo’s T2 ladder); and fetches are grounded against their actual search filter (Marsh Flats finds no blue source). Deterministic lines now realize at 99–100% in the sim on all three lists.</li>
+<li>A staged Doomsday (Personal Tutor’s) is normally drawn next turn; the solver also credits drawing it the same turn with a free cycler (Street Wraith) or a <code>{U}</code> cantrip paid from a spare Petal, charging the tutor’s pip source (tapped, and its land drop spent) against that turn’s BBB. The pilot executes these (deterministic-line realization stays at 99–100%).</li>
+<li>Edge of Autumn and Theorist’s Proxy have no engine implementation (drawn, never cast); LED is never cracked by the pilot. These lower the stochastic numbers slightly and leave the ladders untouched.</li>
+</ul>
+</details>
+
+  <footer>
+    <a href="../../">Doomsday tools</a> · <a href="../">Writeups</a> ·
+    <a href="../../goldfish/">Goldfish simulator</a> ·
+    <a href="https://github.com/boryas/libmtg">github.com/boryas/libmtg</a>
+  </footer>
+</div>
+</body>
+</html>
