@@ -9464,6 +9464,84 @@
             "Force of Will should be offered when an opposing spell is on the stack");
     }
 
+    /// Our Doomsday under an opposing `counter`, on our turn; `(doomsday, counter)` ids,
+    /// the counter on top.
+    fn doomsday_under(state: &mut SimState, counter: &str) -> (ObjId, ObjId) {
+        state.catalog = test_catalog();
+        state.current_turn = 1;
+        state.current_ap = state.us_id;
+        state.current_phase = Some(TurnPosition::Phase(PhaseKind::PreCombatMain));
+        let dd = add_stack_spell(state, PlayerId::Us, &catalog_card("Doomsday"));
+        state.stack.push(dd);
+        let c = add_hand_card(state, PlayerId::Opp, counter);
+        add_hand_card(state, PlayerId::Opp, "Brainstorm");
+        let alt = catalog_card(counter).alternate_costs()[0].clone();
+        state.current_ap = state.us_id;
+        cast_spell(state, 1, PlayerId::Opp, c, SpellFace::Main, Some(&alt), Some(0), &[dd], 0, 0)
+            .expect("the opponent pitches its counter");
+        state.stack.push(c);
+        (dd, c)
+    }
+
+    #[test]
+    fn misdirection_turns_a_counter_onto_itself_on_our_own_turn() {
+        for counter in ["Force of Will", "Force of Negation"] {
+            let mut state = make_state();
+            let (dd, c) = doomsday_under(&mut state, counter);
+            let md = add_hand_card(&mut state, PlayerId::Us, "Misdirection");
+            add_hand_card(&mut state, PlayerId::Us, "Ponder");
+            recompute(&mut state);
+            let life = state.player(PlayerId::Us).life;
+
+            let offered = strategy::collect_legal_actions(&state, PlayerId::Us).iter()
+                .any(|a| matches!(a, LegalAction::CastSpell { card_id, .. } if *card_id == md));
+            assert!(offered, "Misdirection is castable on our own turn against {counter}");
+
+            let alt = catalog_card("Misdirection").alternate_costs()[0].clone();
+            cast_spell(&mut state, 1, PlayerId::Us, md, SpellFace::Main, Some(&alt), Some(0), &[c], 0, 0)
+                .expect("pitch Ponder");
+            state.stack.push(md);
+            assert_eq!(state.player(PlayerId::Us).life, life, "no life in the pitch cost");
+            resolve_top_of_stack(&mut state, 1, PlayerId::Us);
+
+            assert_eq!(state.objects[&c].spell().unwrap().chosen_targets, vec![md],
+                "the only other spell {counter} can target is Misdirection");
+            resolve_top_of_stack(&mut state, 1, PlayerId::Us);
+            assert_eq!(state.stack, vec![dd], "Doomsday is still on the stack");
+        }
+    }
+
+    #[test]
+    fn misdirection_needs_a_spell_with_a_target() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let ponder = add_stack_spell(&mut state, PlayerId::Opp, &catalog_card("Ponder"));
+        state.stack.push(ponder);
+        let md = add_hand_card(&mut state, PlayerId::Us, "Misdirection");
+        add_hand_card(&mut state, PlayerId::Us, "Brainstorm");
+        recompute(&mut state);
+        let legal = crate::predicates::legal_targets(catalog_card("Misdirection").target_spec(), PlayerId::Us, md, &state);
+        assert!(legal.is_empty(), "an untargeted spell is not a spell with a single target");
+    }
+
+    #[test]
+    fn misdirection_leaves_the_target_when_no_other_is_legal() {
+        let mut state = make_state();
+        state.catalog = test_catalog();
+        let bear = add_perm_with_def(&mut state, PlayerId::Us, &catalog_card("Orcish Bowmasters"), BattlefieldState::new());
+        let push = add_stack_spell(&mut state, PlayerId::Opp, &catalog_card("Fatal Push"));
+        state.objects.get_mut(&push).unwrap().spell_mut().unwrap().chosen_targets = vec![bear];
+        state.stack.push(push);
+        let md = add_hand_card(&mut state, PlayerId::Us, "Misdirection");
+        add_hand_card(&mut state, PlayerId::Us, "Ponder");
+        recompute(&mut state);
+        let alt = catalog_card("Misdirection").alternate_costs()[0].clone();
+        cast_spell(&mut state, 1, PlayerId::Us, md, SpellFace::Main, Some(&alt), Some(0), &[push], 0, 0).unwrap();
+        state.stack.push(md);
+        resolve_top_of_stack(&mut state, 1, PlayerId::Us);
+        assert_eq!(state.objects[&push].spell().unwrap().chosen_targets, vec![bear]);
+    }
+
     // ── Section: Engine Invariant Tests ──────────────────────────────────────
 
     #[test]

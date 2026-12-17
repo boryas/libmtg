@@ -124,6 +124,11 @@ pub enum Action {
     Counter {
         target: Expr,
     },
+    /// Change the target of `spell` to another target legal for it (CR 115.7a), picked by
+    /// this effect's controller. With no other legal target the target is unchanged.
+    ChangeTarget {
+        spell: Expr,
+    },
     /// Ward (CR 702.21): the body of a ward trigger. The triggering spell
     /// (`Ctx::Var("triggered_obj")`) is countered unless its controller
     /// (`triggered_actor`) pays `cost`. `cost` is an `Action` (a payment, e.g.

@@ -468,6 +468,7 @@ fn walk(
         | Action::Ward { .. }
         | Action::OfferCast { .. }
         | Action::CopySpell { .. }
+        | Action::ChangeTarget { .. }
         | Action::ApplyCE { .. }
         | Action::ScheduleDelayedTrigger { .. }
         | Action::GrantCEToNextSpellCast { .. }

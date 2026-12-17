@@ -394,6 +394,48 @@ pub(crate) fn execute_mut(action: &Action, state: &mut SimState, env: &mut BindE
             ExecResult::Ok
         }
 
+        Action::ChangeTarget { spell } => {
+            let spell_id = expect_obj(eval_expr(spell, state, env));
+            let Some(obj) = state.objects.get(&spell_id) else {
+                return ExecResult::Ok;
+            };
+            let controller = obj.controller;
+            let key = obj.catalog_key.clone();
+            let Some(st) = obj.spell() else {
+                return ExecResult::Ok;
+            };
+            let old = st.chosen_targets.clone();
+            let Some(def) = state.catalog.get(&key) else {
+                return ExecResult::Ok;
+            };
+            let spec = if st.is_back_face {
+                def.back.as_ref().map_or(crate::TargetSpec::None, |b| b.target_spec().clone())
+            } else {
+                def.target_spec_for_mode(st.costs_paid_ctx.chosen_mode).clone()
+            };
+            // Legality is judged for the spell and its controller, not for this effect's
+            // (CR 115.7a); a spell is never a legal target for itself (CR 115.5).
+            let legal: Vec<crate::ObjId> = crate::predicates::legal_targets(&spec, controller, spell_id, state)
+                .into_iter()
+                .filter(|id| *id != spell_id && !old.contains(id))
+                .collect();
+            if legal.is_empty() {
+                state.log(t, actor, format!("{} has no other legal target", key));
+                return ExecResult::Ok;
+            }
+            let chooser = env.controller.unwrap_or(actor);
+            let source = env.source.unwrap_or(crate::ObjId::UNSET);
+            let new = state.with_strategy(chooser, |s, st| s.choose_targets(st, source, &legal, &spec));
+            if !new.is_empty() {
+                let label = state.stack_item_display_name(new[0]).to_string();
+                state.log(t, chooser, format!("{} now targets {}", key, label));
+                if let Some(sp) = state.objects.get_mut(&spell_id).and_then(|o| o.spell_mut()) {
+                    sp.chosen_targets = new;
+                }
+            }
+            ExecResult::Ok
+        }
+
         Action::CopySpell { what, n, new_targets } => {
             let spell_id = expect_obj(eval_expr(what, state, env));
             let n = expect_num(eval_expr(n, state, env)) as usize;

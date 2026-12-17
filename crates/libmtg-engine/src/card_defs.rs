@@ -238,6 +238,7 @@ fn all_cards() -> Vec<CardDef> {
         daze(),
         force_of_negation(),
         force_of_will(),
+        misdirection(),
         dark_ritual(),
         cabal_ritual(),
         fatal_push(),
@@ -1601,6 +1602,53 @@ fn force_of_will() -> CardDef {
                     amount: Expr::Num(1),
                 },
             ])),
+            hand_min: 2,
+            ..Default::default()
+        },
+    ];
+    c
+}
+
+/// Change the target of target spell with a single target. Pitch cost: exile a blue card
+/// from hand, on either player's turn.
+fn misdirection() -> CardDef {
+    use crate::ir::ability::{Ability, AbilityKind, IrSpellMode};
+    use crate::ir::action::{Action, MoveVerb};
+    use crate::ir::context::Ctx;
+    use crate::ir::expr::{Expr, Filter, ZoneKindSel};
+    let single_target = Filter(Expr::Eq(
+        Box::new(Expr::Count(Box::new(Expr::ChosenTargets(Box::new(Expr::Ctx(Ctx::It)))))),
+        Box::new(Expr::Num(1)),
+    ));
+    let mut c = simple("Misdirection", CardKind::Instant(SpellData {
+        mana_cost: "3UU".to_string(),
+        modes: None,
+        ..Default::default()
+    }), parse_colors("3UU", true, false), None);
+    c.abilities = vec![Ability {
+        kind: AbilityKind::OnResolve {
+            modes: vec![IrSpellMode {
+                target_spec: TargetSpec::ObjectInZone {
+                    controller: Who::Any,
+                    zone: ZoneId::Stack,
+                    filter: ir_and(ir_spell(), single_target),
+                },
+                body: Action::ChangeTarget { spell: Expr::Ctx(Ctx::Var("target")) },
+            }],
+        },
+        text: Some("Change the target of target spell with a single target."),
+    }];
+    c.alternate_costs = vec![
+        AlternateCost {
+            costs: CostBody::Ir(Action::MoveByChoice {
+                who: crate::ir::action::Who::You,
+                from: ZoneKindSel::Hand,
+                to: ZoneKindSel::Exile,
+                verb: MoveVerb::Exile,
+                filter: pitch_blue_filter(),
+                count: Expr::Num(1),
+                bind_as: Some("$misdirection_pitch"),
+            }),
             hand_min: 2,
             ..Default::default()
         },
