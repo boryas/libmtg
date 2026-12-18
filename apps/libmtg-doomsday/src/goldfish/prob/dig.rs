@@ -781,10 +781,15 @@ impl Prob {
                 continue;
             }
             let id = self.draw_class(c as Class);
-            if self.casts_by_cutoff() {
-                outs.push((self.names[c].clone(), self.lib[c].len() + 1));
-            }
+            let hit = self.casts_by_cutoff();
             self.undraw(id);
+            for &id in hit.then_some(&self.lib[c]).into_iter().flatten() {
+                let name = self.name(id);
+                match outs.iter_mut().find(|o: &&mut (String, usize)| o.0 == name) {
+                    Some(o) => o.1 += 1,
+                    None => outs.push((name.to_string(), 1)),
+                }
+            }
         }
         self.state.current_turn = now;
         outs

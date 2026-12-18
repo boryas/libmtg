@@ -141,32 +141,30 @@
   <script type="module">
     const SAMPLE = `4 Underground Sea
 4 Polluted Delta
+2 Scalding Tarn
 1 Misty Rainforest
-1 Scalding Tarn
-1 Flooded Strand
-1 Bloodstained Mire
+1 Marsh Flats
 1 Undercity Sewers
 1 Cavern of Souls
 1 Island
 1 Swamp
-3 Lotus Petal
+2 Lotus Petal
 1 Lion's Eye Diamond
 4 Dark Ritual
 4 Doomsday
 2 Personal Tutor
-1 Thassa's Oracle
-1 Jace, Wielder of Mysteries
+2 Thassa's Oracle
 4 Brainstorm
 4 Ponder
 1 Consider
 4 Flow State
-1 Edge of Autumn
-1 Street Wraith
-2 Murktide Regent
+2 Edge of Autumn
+3 Street Wraith
 4 Force of Will
 3 Daze
-4 Thoughtseize`;
-    const FIRST = ['Doomsday', 'Underground Sea', 'Polluted Delta', 'Force of Will', 'Ponder', 'Murktide Regent', 'Thoughtseize'];
+3 Thoughtseize
+1 Duress`;
+    const FIRST = ['Doomsday', 'Underground Sea', 'Polluted Delta', 'Force of Will', 'Ponder', "Thassa's Oracle", 'Thoughtseize'];
     // The engine's role cards, as the counts form names them; the last one fills up to 60.
     const COUNTS = [
       ['Doomsday', 'Doomsday'], ['Personal Tutor', 'Personal Tutor'], ['Lotus Petal', 'Lotus Petal'], ['Dark Ritual', 'Dark Ritual'],
@@ -189,7 +187,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261218-dig6', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261218-dig7', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -386,7 +384,7 @@
       const first = list[0];
       const same = list.every((l) => outsOf(l) === outsOf(first));
       const exact = Math.abs(est - p) < 0.0005 ? '' : ` · exact <b>${pct(p)}</b> <span title="The exact count also has hits that take two cards, and the best choice at every look.">with two-card hits</span>`;
-      return `<div class="calc">Outs: ${first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}${same ? '' : ' <span title="Some stop working once mana or a turn is spent. See Breakdown.">at first</span>'}<br>1 − ${list.map((l) => `P(${esc(lookName(l, looks.line))} ${l.seen === 1 ? 'misses' : 'miss'})`).join(' × ')}<br>= 1 − ${list.map(term).join(' × ')} = <b>${pct(est)}</b>${exact}</div>`;
+      return `<div class="calc">Outs: ${first.outs.length > 4 ? `<span title="${first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}">${outsOf(first)} cards of ${first.outs.length} kinds</span>` : first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}${same ? '' : ' <span title="Some stop working once mana or a turn is spent. See Breakdown.">at first</span>'}<br>1 − ${list.map((l) => `P(${esc(lookName(l, looks.line))} ${l.seen === 1 ? 'misses' : 'miss'})`).join(' × ')}<br>= 1 − ${list.map(term).join(' × ')} = <b>${pct(est)}</b>${exact}</div>`;
     }
 
     /// How the shown line's number adds up, from its breakdown.
@@ -457,7 +455,7 @@
         <h2>The dig number</h2>
         <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left.</p>
         <p>The formula under the number is the one-card version:</p>
-        <p class="calc" style="margin-left:1rem">7 outs, 53 cards. Ponder, then the turn-2 draw:<br>1 − P(Ponder’s 3 miss) × P(shuffle + draw misses) × P(turn-2 draw misses)<br>= 1 − (46/53 × 45/52 × 44/51) × 46/53 × 45/52 = <b>51.3%</b></p>
+        <p class="calc" style="margin-left:1rem">6 outs, 53 cards. Ponder, then the turn-2 draw:<br>1 − P(Ponder’s 3 miss) × P(shuffle + draw misses) × P(turn-2 draw misses)<br>= 1 − (47/53 × 46/52 × 45/51) × 47/53 × 46/52 = <b>45.7%</b></p>
         <ul>
           <li>An out is a card that alone makes the hand sure. The page finds them from your hand and goal.</li>
           <li>An out found too late, or after its mana is spent, stops counting. The breakdown shows which outs work at each look.</li>

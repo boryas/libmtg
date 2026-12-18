@@ -1,6 +1,6 @@
-import init, * as lib from '../pkg/libmtg_doomsday.js?v=20261218-dig6';
+import init, * as lib from '../pkg/libmtg_doomsday.js?v=20261218-dig7';
 
-const ready = init('../pkg/libmtg_doomsday_bg.wasm?v=20261218-dig6');
+const ready = init('../pkg/libmtg_doomsday_bg.wasm?v=20261218-dig7');
 
 onmessage = async ({ data: { id, fn, ask } }) => {
   try {
