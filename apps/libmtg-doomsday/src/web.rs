@@ -483,6 +483,12 @@ mod dig_web {
         }))
     }
 
+    /// The line's looks if each one misses, or null when it casts a tutor.
+    #[wasm_bindgen]
+    pub fn dig_looks_web(ask: &str) -> String {
+        answer(ask, |ask| with_question(ask, |q| json!(q.scorer(&ask.ignore).looks(&ask.line))))
+    }
+
     /// Per step of the line, what stops it, or null.
     #[wasm_bindgen]
     pub fn dig_check_web(ask: &str) -> String {

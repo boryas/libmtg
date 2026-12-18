@@ -5,10 +5,10 @@
 
 use std::collections::HashMap;
 
-use libmtg_engine::{CardDef, Color, ObjId, PlayerId, PlayerState, SimState, Zone};
+use libmtg_engine::{CardDef, Color, DigShape, ObjId, PlayerId, PlayerState, SimState, Zone};
 use serde::{Deserialize, Serialize};
 
-use super::{Pay, Prob, Shuffled};
+use super::{Class, Facts, Pay, Prob, Shuffled};
 use crate::goldfish::oracle::library_for;
 use crate::goldfish::plan::{self, Goal};
 use crate::goldfish::recipe;
@@ -88,6 +88,37 @@ pub struct Explanation {
     pub stages: Vec<Stage>,
     pub found: Vec<(Vec<String>, f64)>,
     pub choices: Vec<(usize, &'static str, f64)>,
+    /// The line's sights if every one misses; `None` when a tutor makes them moot.
+    pub looks: Option<Vec<Look>>,
+}
+
+/// One sight of unseen library cards.
+#[derive(Debug, Clone, Serialize)]
+pub struct Look {
+    /// The line's step that takes it; `None` for a draw the line does not name.
+    pub step: Option<usize>,
+    /// The turn it is drawn on or, for a look, taken.
+    pub turn: u32,
+    /// `draw` for the turn, a card's `look`, Ponder's `shuffle` and draw, or `surveil`.
+    pub what: &'static str,
+    pub seen: usize,
+    /// Library cards not yet known to be misses.
+    pub unseen: usize,
+    /// Cards that alone complete the hand if found here, with their copies.
+    pub outs: Vec<(String, usize)>,
+}
+
+struct Note {
+    problem: Option<String>,
+    looks: Vec<Look>,
+}
+
+/// On a walk where every card seen is a miss: known misses on top of the library, and
+/// cards that have left it.
+#[derive(Clone, Copy, Default)]
+struct Top {
+    covered: usize,
+    taken: usize,
 }
 
 pub struct Question<'a> {
@@ -167,7 +198,7 @@ impl Question<'_> {
     pub fn problems(&self, line: &[Step]) -> Vec<Option<String>> {
         let mut p = self.prob(&self.library());
         p.line = Some(Vec::new());
-        p.try_line(line)
+        p.try_line(line, Top::default()).into_iter().take(line.len()).map(|n| n.problem).collect()
     }
 
     /// Library cards that, drawn alone, complete the hand before any look is taken.
@@ -312,7 +343,7 @@ impl Question<'_> {
         probe.line = Some(Vec::new());
         let mut lines: Vec<Vec<Step>> = Vec::new();
         for l in raw {
-            if !lines.contains(&l) && probe.try_line(&l).iter().all(Option::is_none) {
+            if !lines.contains(&l) && probe.try_line(&l, Top::default()).iter().all(|n| n.problem.is_none()) {
                 lines.push(l);
             }
         }
@@ -346,6 +377,18 @@ impl Scorer {
         Answer { p: v, at_least: p.over_budget }
     }
 
+    /// What `line` sees when every look misses; `None` when it casts a tutor.
+    pub fn looks(&mut self, line: &[Step]) -> Option<Vec<Look>> {
+        let p = &mut self.prob;
+        p.line = Some(Vec::new());
+        let mut top = Top::default();
+        let mut looks: Vec<Look> = if self.on_play { Vec::new() } else { p.see(&mut top, "draw", 1, 1, 0).into_iter().collect() };
+        for (i, note) in p.try_line(line, top).into_iter().enumerate() {
+            looks.extend(note.looks.into_iter().map(|l| Look { step: (i < line.len()).then_some(i), ..l }));
+        }
+        looks.iter().all(|l| l.what != "tutor").then_some(looks)
+    }
+
     /// [`Scorer::score`] with no budget, split up. `singles` are the single-card outs.
     pub fn explain(&mut self, line: &[Step], singles: &[String]) -> Explanation {
         let p = &mut self.prob;
@@ -356,7 +399,8 @@ impl Scorer {
         let library = p.lib_size();
         let v = p.p_cast(self.on_play);
         let tally = p.tally.take().expect("set above");
-        let mut out = Explanation { p: v, library, stages: Vec::new(), found: Vec::new(), choices: Vec::new() };
+        let looks = self.looks(line);
+        let mut out = Explanation { p: v, library, stages: Vec::new(), found: Vec::new(), choices: Vec::new(), looks };
         for (mark, share) in tally.shares.expect("no choice is left open") {
             match &tally.marks[mark] {
                 Mark::Hit { turn, step, found } => {
@@ -715,51 +759,123 @@ impl Prob {
         t.shares = Some(outer);
     }
 
-    /// Walk `line` drawing nothing: per step, what stops it. Of the ways to pay, the one
-    /// that leaves the fewest steps stopped.
-    fn try_line(&mut self, line: &[Step]) -> Vec<Option<String>> {
-        let Some((step, rest)) = line.split_first() else { return Vec::new() };
-        let with = |why: Option<&str>, mut tail: Vec<Option<String>>| {
-            tail.insert(0, why.map(str::to_string));
+    /// Run `f` as of the next turn's untap, before its draw.
+    fn next_turn<R>(&mut self, f: impl FnOnce(&mut Prob) -> R) -> R {
+        let lands: Vec<ObjId> = self.lands_in_play().into_iter().filter(|&id| self.tapped(id)).collect();
+        lands.iter().for_each(|&id| { self.state.set_tapped(id, false); });
+        let saved = std::mem::take(&mut self.spent);
+        self.turn += 1;
+        let r = f(self);
+        self.turn -= 1;
+        self.spent = saved;
+        lands.iter().for_each(|&id| { self.state.set_tapped(id, true); });
+        r
+    }
+
+    /// Library cards that complete the hand if it held one more of them now.
+    fn live_outs(&mut self) -> Vec<(String, usize)> {
+        let now = std::mem::replace(&mut self.state.current_turn, self.turn as u8);
+        let mut outs = Vec::new();
+        for c in 1..self.lib.len() {
+            if self.lib[c].is_empty() {
+                continue;
+            }
+            let id = self.draw_class(c as Class);
+            if self.casts_by_cutoff() {
+                outs.push((self.names[c].clone(), self.lib[c].len() + 1));
+            }
+            self.undraw(id);
+        }
+        self.state.current_turn = now;
+        outs
+    }
+
+    /// See the top `cards`; `removed` of them leave the library and `put_back` cards
+    /// known to be misses go on top. `None` when all of them were already known.
+    fn see(&mut self, top: &mut Top, what: &'static str, cards: usize, removed: usize, put_back: usize) -> Option<Look> {
+        let known = top.covered.min(cards);
+        let unseen = self.lib_size().saturating_sub(top.taken + top.covered);
+        top.covered = top.covered - known + put_back;
+        top.taken += removed;
+        (cards > known).then(|| Look { step: None, turn: self.turn, what, seen: cards - known, unseen, outs: self.live_outs() })
+    }
+
+    /// The sights a look card takes when every card it shows is a miss.
+    fn sights(&mut self, f: &Facts, top: &mut Top) -> Vec<Look> {
+        let n = |k: u32| k as usize;
+        let looks = match f.dig {
+            _ if f.tutor => vec![Some(Look { step: None, turn: self.turn, what: "tutor", seen: 0, unseen: 0, outs: Vec::new() })],
+            Some(DigShape::DrawPutBack { draw, put_back }) => vec![self.see(top, "look", n(draw), n(draw - put_back), n(put_back))],
+            Some(DigShape::LookMayShuffleDraw { look }) => {
+                let first = self.see(top, "look", n(look), 0, 0);
+                top.covered = 0;
+                vec![first, self.see(top, "shuffle", 1, 1, 0)]
+            }
+            Some(DigShape::SurveilDraw { n: k }) | Some(DigShape::ScryDraw { n: k }) => vec![self.see(top, "look", n(k) + 1, n(k) + 1, 0)],
+            Some(DigShape::DigTake { n: k, .. }) => vec![self.see(top, "look", n(k), n(k), 0)],
+            None => vec![self.see(top, "look", 1, 1, 0)],
+        };
+        looks.into_iter().flatten().collect()
+    }
+
+    /// The draws for the turns after this one, to the cutoff.
+    fn later_draws(&mut self, mut top: Top) -> Vec<Look> {
+        if self.turn >= self.cutoff {
+            return Vec::new();
+        }
+        self.next_turn(|p| {
+            let mut looks: Vec<Look> = p.see(&mut top, "draw", 1, 1, 0).into_iter().collect();
+            looks.extend(p.later_draws(top));
+            looks
+        })
+    }
+
+    /// Walk `line` drawing nothing: per step, what stops it, then one more entry for
+    /// the turns after the line. Of the ways to pay, the one that leaves the fewest
+    /// steps stopped.
+    fn try_line(&mut self, line: &[Step], mut top: Top) -> Vec<Note> {
+        let Some((step, rest)) = line.split_first() else { return vec![Note { problem: None, looks: self.later_draws(top) }] };
+        let seeing = |looks: Vec<Look>, mut tail: Vec<Note>| {
+            tail.insert(0, Note { problem: None, looks });
             tail
         };
-        let stuck = |o: &Vec<Option<String>>| o.iter().flatten().count();
+        let with = |why: Option<&str>, mut tail: Vec<Note>| {
+            tail.insert(0, Note { problem: why.map(str::to_string), looks: Vec::new() });
+            tail
+        };
+        let stuck = |o: &Vec<Note>| o.iter().filter(|n| n.problem.is_some()).count();
         match step {
             Step::Pass => {
                 if self.turn >= self.cutoff {
-                    let tail = self.try_line(rest);
+                    let tail = self.try_line(rest, top);
                     return with(Some("that is past your turn limit"), tail);
                 }
-                let lands: Vec<ObjId> = self.lands_in_play().into_iter().filter(|&id| self.tapped(id)).collect();
-                lands.iter().for_each(|&id| { self.state.set_tapped(id, false); });
-                let saved = std::mem::take(&mut self.spent);
-                self.turn += 1;
-                let tail = self.try_line(rest);
-                self.turn -= 1;
-                self.spent = saved;
-                lands.iter().for_each(|&id| { self.state.set_tapped(id, true); });
-                with(None, tail)
+                let (looks, tail) = self.next_turn(|p| {
+                    let looks: Vec<Look> = p.see(&mut top, "draw", 1, 1, 0).into_iter().collect();
+                    (looks, p.try_line(rest, top))
+                });
+                seeing(looks, tail)
             }
             Step::Land(n) => {
                 let Some(id) = self.held(n) else {
-                    let tail = self.try_line(rest);
+                    let tail = self.try_line(rest, top);
                     return with(Some("it is not in hand"), tail);
                 };
                 if self.spent.land_drop_used {
-                    let tail = self.try_line(rest);
+                    let tail = self.try_line(rest, top);
                     return with(Some("a land was already played this turn"), tail);
                 }
                 self.play_land(id);
-                let tail = self.try_line(rest);
+                let tail = self.try_line(rest, top);
                 self.unplay_land(id);
                 with(None, tail)
             }
             Step::Crack(n) => {
-                let mut best: Option<Vec<Option<String>>> = None;
+                let mut best: Option<Vec<Note>> = None;
                 if let Some(fetch) = self.fetch_in_play(n) {
                     for color in self.colors_found() {
                         if let Some((target, shuffled)) = self.crack(fetch, color) {
-                            let tail = self.try_line(rest);
+                            let tail = self.try_line(rest, Top { covered: 0, ..top });
                             self.uncrack(fetch, target, shuffled);
                             if best.as_ref().map_or(true, |b| stuck(&tail) < stuck(b)) {
                                 best = Some(tail);
@@ -770,25 +886,27 @@ impl Prob {
                 match best {
                     Some(tail) => with(None, tail),
                     None => {
-                        let tail = self.try_line(rest);
+                        let tail = self.try_line(rest, top);
                         with(Some("it is not in play"), tail)
                     }
                 }
             }
             Step::Surveil(n) => {
                 if let Some(why) = self.surveil_problem(n, rest.first()) {
-                    let tail = self.try_line(rest);
+                    let tail = self.try_line(rest, top);
                     return with(Some(why), tail);
                 }
                 let (fetch, land) = (self.fetch_in_play(n).expect("checked"), self.surveil_land().expect("checked"));
                 let shuffled = self.surveil_fetch(fetch, land);
-                let tail = self.try_line(rest);
+                top.covered = 0;
+                let looks: Vec<Look> = self.next_turn(|p| p.see(&mut top, "surveil", 1, 1, 0)).into_iter().collect();
+                let tail = self.try_line(rest, top);
                 self.undo_surveil_fetch(fetch, land, shuffled);
-                with(None, tail)
+                seeing(looks, tail)
             }
             Step::Cast(n) => {
                 let Some(id) = self.held(n) else {
-                    let tail = self.try_line(rest);
+                    let tail = self.try_line(rest, top);
                     return with(Some("it is not in hand"), tail);
                 };
                 let f = self.facts(id).clone();
@@ -802,7 +920,7 @@ impl Prob {
                 } else {
                     self.payments(&f.mana_cost)
                 };
-                let mut best: Option<Vec<Option<String>>> = None;
+                let mut best: Option<Vec<Note>> = None;
                 for pays in ways {
                     let tail = self.with_payment(&pays, |p| {
                         p.to_graveyard(id);
@@ -813,7 +931,9 @@ impl Prob {
                             p.state.rezone(land, Zone::Graveyard);
                             (land, tapped)
                         });
-                        let tail = p.try_line(rest);
+                        let mut top = top;
+                        let looks = if strip { Vec::new() } else { p.sights(&f, &mut top) };
+                        let tail = seeing(looks, p.try_line(rest, top));
                         if let Some((land, tapped)) = sacrificed {
                             p.state.rezone_onto_battlefield(land, tapped);
                         }
@@ -825,10 +945,10 @@ impl Prob {
                     }
                 }
                 match best {
-                    Some(tail) => with(None, tail),
+                    Some(tail) => tail,
                     None => {
                         let why = if strip { "no black mana is left for it" } else if f.sac_cycle { "there is no land to sacrifice" } else { "there is no mana left for it" };
-                        let tail = self.try_line(rest);
+                        let tail = self.try_line(rest, top);
                         with(Some(why), tail)
                     }
                 }
@@ -951,6 +1071,27 @@ mod tests {
         assert_eq!(ask(Hit::Cast, |q| q.problems(&mid_turn))[1].as_deref(), Some("it has to be the last thing that turn"));
         let then_ponder = [l, line(&[("cast", "Ponder")])].concat();
         assert!(ask(Hit::Cast, |q| q.lines()).contains(&then_ponder));
+    }
+
+    /// With one-card outs only, the product of the looks' misses is the line's number.
+    #[test]
+    fn the_looks_of_a_line_multiply_to_its_miss() {
+        let est = |l: &[Step]| {
+            let e = ask(Hit::Cast, |q| q.scorer(&[]).explain(l, &[]));
+            let looks = e.looks.expect("no tutor");
+            let outs = |l: &Look| l.outs.iter().map(|o| o.1 as u32).sum::<u32>();
+            (e.p, 1.0 - looks.iter().map(|l| miss(l.unseen as u32, outs(l), l.seen as u32)).product::<f64>(), looks)
+        };
+        let (p, e, looks) = est(&line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]));
+        assert!((p - e).abs() < 1e-9, "{p} {e}");
+        assert_eq!(looks.iter().map(|l| (l.step, l.what, l.seen, l.unseen)).collect::<Vec<_>>(), [(Some(2), "look", 3, 52), (Some(2), "shuffle", 1, 52), (None, "draw", 1, 51)]);
+        let (p, e, looks) = est(&line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea")]));
+        assert!((p - e).abs() < 1e-9, "{p} {e}");
+        assert_eq!(looks.iter().map(|l| (l.what, l.unseen)).collect::<Vec<_>>(), [("surveil", 52), ("draw", 51)]);
+        // Ponder on turn 2 taps a land: a Petal found by it is too late.
+        let (_, _, looks) = est(&line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea"), ("cast", "Ponder")]));
+        assert_eq!(looks.iter().map(|l| l.outs.len()).collect::<Vec<_>>(), [2, 1, 1]);
+        assert_eq!(looks[0].turn, 2);
     }
 
     /// A bottomed Ritual is no out until a fetch shuffles it back in.

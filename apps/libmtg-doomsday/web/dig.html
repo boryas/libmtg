@@ -67,12 +67,27 @@
     details p, details li { max-width: 68ch; margin: 0.4rem 0; color: var(--soft); }
     details ul { padding-left: 1.2rem; }
     .scroll { overflow-x: auto; }
+    .calc { font-size: 0.84rem; color: var(--soft); margin-top: 0.45rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .calc b { color: var(--ink); font-weight: 600; }
+    .calc span[title] { border-bottom: 1px dotted var(--soft); cursor: help; }
+    .top { display: flex; flex-wrap: wrap; gap: 0.6rem 1.2rem; align-items: baseline; justify-content: space-between; max-width: 78rem; margin-bottom: 0.8rem; }
+    #how { max-width: 52rem; }
+    #how h2 { margin-top: 1.1rem; } #how h2:first-child { margin-top: 0; }
+    #how p, #how li { max-width: 70ch; margin: 0.35rem 0; }
+    #how ul { padding-left: 1.2rem; }
+    #how table { margin: 0.5rem 0; }
+    #how td.p, #how th.p { text-align: right; width: auto; }
   </style>
 </head>
 <body>
-  <h1>Keep or dig</h1>
-  <p class="lede">Your seven is not there yet. Is it better to dig for what it needs, or to mulligan to a hand that already has everything?</p>
+  <div class="top">
+    <div><h1>Keep or dig</h1><p class="soft">Dig for the missing card, or mulligan to a hand that has everything?</p></div>
+    <div class="seg" id="view"><button data-v="tool" class="on">Calculator</button><button data-v="how">How it’s calculated</button></div>
+  </div>
 
+  <div id="how" class="panel" hidden></div>
+
+  <div id="tool">
   <div class="panel row goal">
     <span class="row">Doomsday by <span class="seg" id="turn"><button data-v="1">turn 1</button><button data-v="2">turn 2</button></span></span>
     <span class="seg" id="draw"><button data-v="0">on the play</button><button data-v="1">on the draw</button></span>
@@ -103,7 +118,6 @@
         <div class="hand" id="hand"></div>
         <div class="row" id="bottom"></div>
         <details id="pickbox"><summary>Enter your own hand</summary>
-          <p>Click a card above to take it out, and a name below to put it in. Or paste a hand:</p>
           <div class="row"><input id="paste" style="flex:1; min-width:12rem" placeholder="doomsday, underground sea, ponder, force of will" aria-label="Paste a hand"><button id="usepaste">Use this hand</button><button id="clear">Clear</button></div>
           <div class="picker" id="picker"></div>
         </details>
@@ -120,20 +134,8 @@
 
       <div class="panel" id="others" hidden></div>
 
-      <details class="panel">
-        <summary>How this is counted</summary>
-        <ul>
-          <li>Under each result, “How this number adds up” splits the line’s number by the step that completed the hand, the cards drawn and the choices made.</li>
-          <li>The dig number is exact probability, not simulation. Every set of cards a look can show you is weighted by how often it comes up, and you make the best choice each time: which card to take, whether to shuffle, what to put back.</li>
-          <li>A hit means Doomsday really can be cast by your turn limit with the lands, colours and mana left after digging. That includes hits that take two cards.</li>
-          <li>Lands, Petals and rituals you draw are used to cast Doomsday. Cantrips you draw are not cast, so the dig number is slightly low.</li>
-          <li>The mulligan number is the chance that one of your next hands has a guaranteed Doomsday, with no help from draws. You would also keep some good gambles and draw out of some bad hands, so it is low too, more so on the draw.</li>
-          <li>Protection means something you can use the turn you cast Doomsday: Force of Will or Misdirection with a blue card to pitch, Daze with an Island, or a Thoughtseize or Duress you can also pay for, that turn or earlier. Force of Negation is not free on your own turn, so it does not count.</li>
-          <li>If your hand already holds protection, the line keeps it and never pitches it away.</li>
-          <li>In a hand of fewer than seven, the cards you say you put on the bottom cannot be drawn until a fetch, a Ponder or a tutor shuffles. If you do not say which they were, they count as unknown cards.</li>
-        </ul>
-      </details>
     </main>
+  </div>
   </div>
 
   <script type="module">
@@ -187,7 +189,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261218-dig5', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261218-dig6', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -202,6 +204,7 @@
     let now = null;    // the shown line's score: { p, at_least } or { busy }
     let needed = null;
     let why = null;    // the shown line's breakdown
+    let looks = null;  // the shown line's looks when each misses, or false if it has a tutor
     let found = [];    // scored lines, best first
     let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
@@ -225,7 +228,7 @@
     async function loadHand() {
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
-      H = null; now = null; needed = null; why = null; found = []; edited = false; turns = [[], []];
+      H = null; now = null; needed = null; why = null; looks = null; found = []; edited = false; turns = [[], []];
       S.bottom = (S.bottom || []).slice(0, Math.max(0, 7 - S.hand.length));
       save(); drawHand();
       if (!D) return;
@@ -281,10 +284,13 @@
       const key = JSON.stringify([turns, [...ignore]]);
       const same = () => mine === round && key === JSON.stringify([turns, [...ignore]]);
       const line = flat(turns);
-      now = known || { busy: true }; needed = null; why = null; draw();
+      now = known || { busy: true }; needed = null; why = null; looks = null; draw();
       const bad = await quick.ask('dig_check_web', ask({ line }));
       if (!same()) return;
       now = { ...now, bad: Array.isArray(bad) ? bad : [] }; draw();
+      const seen = await quick.ask('dig_looks_web', ask({ line }));
+      if (!same()) return;
+      looks = Array.isArray(seen) ? { list: seen, line } : false; draw();
       if (!known) {
         const r = await scorer.ask('dig_score_web', ask({ line }));
         if (!same()) return;
@@ -314,7 +320,7 @@
       if (!D) return;
       const held = (n) => S.hand.concat(S.bottom).filter((h) => h === n).length;
       const room = 7 - S.hand.length - S.bottom.length;
-      $('bottom').innerHTML = S.hand.length > 6 || S.hand.length < 4 ? '' : `<span>Put on the bottom</span>${S.bottom.map((n, i) => `<button data-b="${i}" title="Take ${esc(shown(n))} off the bottom">${esc(shown(n))} ×</button>`).join('')}${room > 0 ? `<select id="addbottom" aria-label="Add a card you put on the bottom"><option value="">${S.bottom.length ? 'another card…' : 'choose the cards you bottomed…'}</option>${D.cards.filter((c) => c.count > held(c.name)).map((c) => `<option value="${esc(c.name)}">${esc(shown(c.name))}</option>`).join('')}</select>` : ''}<span class="soft">${S.bottom.length ? 'They stay out of your draws until you shuffle.' : 'Leave this empty and they count as unknown cards.'}</span>`;
+      $('bottom').innerHTML = S.hand.length > 6 || S.hand.length < 4 ? '' : `<span>Put on the bottom</span>${S.bottom.map((n, i) => `<button data-b="${i}" title="Take ${esc(shown(n))} off the bottom">${esc(shown(n))} ×</button>`).join('')}${room > 0 ? `<select id="addbottom" aria-label="Add a card you put on the bottom"><option value="">${S.bottom.length ? 'another card…' : 'choose the cards you bottomed…'}</option>${D.cards.filter((c) => c.count > held(c.name)).map((c) => `<option value="${esc(c.name)}">${esc(shown(c.name))}</option>`).join('')}</select>` : ''}<span class="soft">${S.bottom.length ? 'out of reach until a shuffle' : 'optional'}</span>`;
       $('picker').innerHTML = D.cards.map((c) => {
         const free = c.count - held(c.name);
         return `<button data-n="${esc(c.name)}" ${free < 1 || S.hand.length > 6 ? 'disabled' : ''}>${esc(shown(c.name))} <span class="soft">${free}</span></button>`;
@@ -327,9 +333,9 @@
       const goal = `Doomsday by turn ${S.turn}${S.protect ? ' with protection' : ''}`;
       const ladder = sizes();
       const m = ladder.length ? mull() : null;
-      const steps = ladder.map((s) => `${s} cards: ${pct(D.odds[rule()][s])}`).join(' · ');
+      const steps = ladder.map((s) => `${s}: ${pct(D.odds[rule()][s])}`).join(' · ');
       if (H.guaranteed) {
-        $('result').innerHTML = `<p class="call keep">Keep. ${goal} is guaranteed.</p><p class="soft" style="margin-top:0.4rem">${H.guaranteed.split('\n').map(esc).join('<br>')}</p>` + (m == null ? '' : `<p class="soft" style="margin-top:0.5rem">A mulligan would get there ${pct(m)} of the time.</p>`);
+        $('result').innerHTML = `<p class="call keep">Keep. ${goal} is guaranteed.</p><p class="soft" style="margin-top:0.4rem">${H.guaranteed.split('\n').map(esc).join('<br>')}</p>` + (m == null ? '' : `<p class="soft" style="margin-top:0.5rem">A mulligan gets there ${pct(m)} of the time.</p>`);
         return;
       }
       const p = now?.p;
@@ -342,26 +348,51 @@
         else if (gap > 0) { call = `Keep and dig, by ${(100 * gap).toFixed(0)} points`; cls = 'keep'; }
         else { call = `Mulligan, by ${(-100 * gap).toFixed(0)} points`; cls = 'mull'; }
       } else if (p != null) call = 'No mulligan left to compare with';
-      const outs = (n) => `${n} ${n === 1 ? 'out' : 'outs'}`;
-      const even = needed && m != null && p > 0 ? `This line is worth about ${needed.worth == null ? 'more than 30 outs' : outs(needed.worth)}. ` + (needed.needed == null ? 'No number of outs would make it match the mulligan.' : `Matching the mulligan takes ${needed.needed}.`) : '';
+      const even = needed && m != null && p > 0 ? `Worth about ${needed.worth == null ? 'more than 30' : needed.worth} ${needed.worth === 1 ? 'out' : 'outs'}; ` + (needed.needed == null ? 'no number of outs matches the mulligan.' : `matching the mulligan takes ${needed.needed}.`) : '';
+      const none = ladder.map((s) => `<span title="A fresh seven holds a sure ${s}-card hand ${pct(D.odds[rule()][s])} of the time">${(1 - D.odds[rule()][s]).toFixed(3)}</span>`);
+      const mullCalc = m == null ? '' : `<div class="calc">1 − ${ladder.map((s) => `P(no sure ${s})`).join(' × ')}<br>= 1 − ${none.join(' × ')} = <b>${pct(m)}</b></div>`;
       $('result').innerHTML = `<p class="call ${cls}">${call}</p>
         <div class="verdict">
-          <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div></div>
-          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">${steps}</div></div>
+          <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div>${p == null ? '' : digCalc(p)}</div>
+          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">Sure hand at ${steps}</div>${mullCalc}</div>
         </div>
-        ${even ? `<p>${even}</p>` : ''}
+        ${even ? `<p class="soft">${even}</p>` : ''}
         ${now?.error ? `<p class="err">${esc(now.error)}</p>` : ''}
-        ${now?.busy ? `<p class="soft">Scoring this line. With two cantrips and no protection in hand it can take a minute.</p>` : ''}
-        ${S.protect && H.secured ? `<p class="soft">You hold on to ${H.secured.map(esc).join(' and ')} the whole way.</p>` : ''}
-        ${S.protect && !H.secured ? `<p class="soft">This hand has no protection that is sure to work, so a hit has to find or cast some too.</p>` : ''}
+        ${now?.busy ? `<p class="soft">Scoring… this can take a minute.</p>` : ''}
+        ${S.protect && H.secured ? `<p class="soft">Protection held throughout: ${H.secured.map(esc).join(' and ')}.</p>` : ''}
+        ${S.protect && !H.secured ? `<p class="soft">No sure protection in hand, so a hit has to find some too.</p>` : ''}
         ${p != null ? evidence() : ''}`;
       drawLine(); drawOthers();
+    }
+
+    const outsOf = (l) => l.outs.reduce((t, [, k]) => t + k, 0);
+    const missOf = (l) => { let m = 1; for (let i = 0; i < l.seen; i++) m *= Math.max(0, l.unseen - outsOf(l) - i) / (l.unseen - i); return m; };
+    const lookName = (l, line) => {
+      const card = l.step == null ? '' : shown(line[l.step].card);
+      if (l.what === 'draw') return `turn-${l.turn} draw`;
+      if (l.what === 'surveil') return 'surveil card';
+      if (l.what === 'shuffle') return `${card} shuffle + draw`;
+      return l.seen === 1 ? `${card}’s card` : `${card}’s ${l.seen}`;
+    };
+
+    /// The one-card-out formula for the shown line, beside its exact number `p`.
+    function digCalc(p) {
+      if (!looks || JSON.stringify(looks.line) !== JSON.stringify(flat(turns))) return '';
+      const list = looks.list.filter((l) => outsOf(l));
+      if (!list.length) return `<div class="calc">No single card completes this hand in time. The number is all hits of two or more cards.</div>`;
+      const est = 1 - list.reduce((t, l) => t * missOf(l), 1);
+      const frac = (l) => Array.from({ length: l.seen }, (_, i) => `${l.unseen - outsOf(l) - i}/${l.unseen - i}`).join(' × ');
+      const term = (l) => `<span title="${outsOf(l)} outs in ${l.unseen} unseen cards: ${frac(l)}">${missOf(l).toFixed(3)}</span>`;
+      const first = list[0];
+      const same = list.every((l) => outsOf(l) === outsOf(first));
+      const exact = Math.abs(est - p) < 0.0005 ? '' : ` · exact <b>${pct(p)}</b> <span title="The exact count also has hits that take two cards, and the best choice at every look.">with two-card hits</span>`;
+      return `<div class="calc">Outs: ${first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}${same ? '' : ' <span title="Some stop working once mana or a turn is spent. See Breakdown.">at first</span>'}<br>1 − ${list.map((l) => `P(${esc(lookName(l, looks.line))} ${l.seen === 1 ? 'misses' : 'miss'})`).join(' × ')}<br>= 1 − ${list.map(term).join(' × ')} = <b>${pct(est)}</b>${exact}</div>`;
     }
 
     /// How the shown line's number adds up, from its breakdown.
     function evidence() {
       const open = S.why === false ? '' : 'open';
-      if (!why) return `<details class="why" ${open}><summary>How this number adds up</summary><p>Working it out…</p></details>`;
+      if (!why) return `<details class="why" ${open}><summary>Breakdown</summary><p>Working it out…</p></details>`;
       const turnOf = (i) => 1 + why.line.slice(0, i).filter((s) => s.do === 'pass').length;
       let sum = 0;
       const rows = why.stages.map((s) => {
@@ -372,12 +403,12 @@
       const cards = why.found.map(([names, p]) => `<tr><td>${names.length ? names.map((n) => esc(shown(n))).join(' and ') : 'Two or more other cards together'}</td><td class="p">${share(p)}</td></tr>`).join('');
       const steps = [...new Set(why.choices.map(([i]) => i))];
       const chose = steps.map((i) => `<li>${esc(label(why.line[i]))}, turn ${turnOf(i)}: ${why.choices.filter(([j]) => j === i).map(([, what, p]) => `${esc(what)} in ${pct(p)} of games`).join(', ')}.</li>`).join('');
-      const seen = why.line.filter((s) => s.do === 'crack' || s.do === 'surveil').length;
-      return `<details class="why" ${open}><summary>How this number adds up</summary>
-        <p>${why.library} cards are left in the library${seen ? ', before the fetch takes its land' : ''}. Every way they can come off the top is counted with its exact chance. The table shows where the hand first has everything it needs.</p>
-        <div class="scroll"><table><tr><th>The hand is completed by</th><th>Chance</th><th>So far</th></tr>${rows}<tr><td>Never, by turn ${S.turn}</td><td class="p">${pct(1 - why.p)}</td><td></td></tr></table></div>
-        ${cards ? `<div class="scroll"><table><tr><th>What it had drawn by then</th><th>Chance</th></tr>${cards}</table></div>` : ''}
-        ${chose ? `<p>Choices the line leaves open, each made for the best odds:</p><ul>${chose}</ul>` : ''}
+      const each = looks && looks.line === why.line ? looks.list.map((l) => `<tr><td>${esc(lookName(l, looks.line))}</td><td>${l.outs.length ? l.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ') : 'none'}</td><td class="p">${outsOf(l)} of ${l.unseen}</td><td class="p">${missOf(l).toFixed(3)}</td></tr>`).join('') : '';
+      return `<details class="why" ${open}><summary>Breakdown</summary>
+        ${each ? `<div class="scroll"><table><tr><th>Look</th><th style="text-align:left">Outs that still work</th><th>Outs</th><th>P(miss)</th></tr>${each}</table></div>` : ''}
+        <div class="scroll"><table><tr><th>Hand completed by (exact)</th><th>Chance</th><th>So far</th></tr>${rows}<tr><td>Never, by turn ${S.turn}</td><td class="p">${pct(1 - why.p)}</td><td></td></tr></table></div>
+        ${cards ? `<div class="scroll"><table><tr><th>Cards that did it</th><th>Chance</th></tr>${cards}</table></div>` : ''}
+        ${chose ? `<p>Open choices, each made for the best odds:</p><ul>${chose}</ul>` : ''}
       </details>`;
     }
 
@@ -401,18 +432,61 @@
         const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
         return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? '<span class="step draw">Draw for the turn</span>' : ''}${chips}${adds}</div>`;
-      }).join('') + `<p class="soft" style="padding:0.2rem 0 0.6rem">The rest is automatic: as soon as Doomsday can be cast, it is, with whatever land, Petal and rituals you have.</p>`;
+      }).join('') + '';
       const total = D.total - S.hand.length - S.bottom.length;
       $('outs').innerHTML = H.outs.length
-        ? `<div class="row outs"><span>Cards that complete this hand</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}</div><p class="soft" style="margin-top:0.4rem">The page worked these out from your hand and your goal: drawn right now, any one of them makes Doomsday certain. There are ${total} cards you can draw from. One found too late or after its mana is spent does not count, so the line’s number can be worth fewer outs than this list. Untick a card to stop counting it at all.</p>`
-        : `<p class="soft">No single card finishes this hand, so a hit needs at least two.</p>`;
+        ? `<div class="row outs"><span>Outs</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}<span class="soft">of ${total} cards. Untick to ignore one.</span></div>`
+        : `<p class="soft">No single card completes this hand.</p>`;
     }
 
     const words = (line) => split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => s.do === 'surveil' ? `${esc(H.surveil_land)} at the opponent’s end step` : esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw';
     function drawOthers() {
       const rows = found.slice(0, 6);
-      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check here. Build one under “Your line” to score it.` : '';
+      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '';
       $('others').innerHTML = `<h2>Best lines for this hand</h2><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
+    }
+
+
+    function drawHow() {
+      const names = ['Turn 1', 'Turn 2', 'Turn 1, protected', 'Turn 2, protected'];
+      const yours = D ? `<div class="scroll"><table><tr><th>Your list: a fresh seven holds a sure hand of</th>${[7, 6, 5, 4, 3].map((n) => `<th class="p">${n} cards</th>`).join('')}</tr>${names.map((n, r) => `<tr><td>${n}</td>${[7, 6, 5, 4, 3].map((k) => `<td class="p">${pct(D.odds[r][k])}</td>`).join('')}</tr>`).join('')}</table></div>` : '';
+      $('how').innerHTML = `
+        <h2>A sure hand</h2>
+        <p>A hand is sure when Doomsday can be cast by your turn limit with the cards in it alone. A planner checks land drops, colours, fetches, Petals, rituals and Lion’s Eye Diamond. With protection, it must also hold Force of Will or Misdirection with a blue card, Daze with an Island, or a discard spell it can pay for.</p>
+
+        <h2>The dig number</h2>
+        <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left.</p>
+        <p>The formula under the number is the one-card version:</p>
+        <p class="calc" style="margin-left:1rem">7 outs, 53 cards. Ponder, then the turn-2 draw:<br>1 − P(Ponder’s 3 miss) × P(shuffle + draw misses) × P(turn-2 draw misses)<br>= 1 − (46/53 × 45/52 × 44/51) × 46/53 × 45/52 = <b>51.3%</b></p>
+        <ul>
+          <li>An out is a card that alone makes the hand sure. The page finds them from your hand and goal.</li>
+          <li>An out found too late, or after its mana is spent, stops counting. The breakdown shows which outs work at each look.</li>
+          <li>The exact number is higher when two cards together can finish the hand.</li>
+          <li>Lands and mana you draw are used. Cantrips you draw are not cast.</li>
+          <li>Cards you put on the bottom cannot be drawn until a fetch, Ponder or tutor shuffles.</li>
+        </ul>
+
+        <h2>The mulligan number</h2>
+        <p>The chance that one of your next hands is sure, with no help from draws:</p>
+        <p class="calc" style="margin-left:1rem">1 − P(no sure 6) × P(no sure 5) × P(no sure 4)</p>
+        <p>Each mulligan is a fresh seven from which you keep the best six, five or four. So “a sure 5” means the seven contains a sure hand of five cards or fewer.</p>
+        ${yours}
+        <p>Those chances are counted exactly, not sampled. Every card is one of 21 kinds (Doomsday, Petal, Dark Ritual, one-mana cantrip, fetch, dual, Force, blank and so on). A list of 1,148 smallest sure hands decides every possible seven: a seven is sure at five cards if it contains one of them with five cards or fewer.</p>
+        <div class="scroll"><table>
+          <tr><th>Goal</th><th class="p">Smallest sure hands</th><th style="text-align:left; padding-left:1rem">Examples</th></tr>
+          <tr><td>Turn 1</td><td class="p">100</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Petal<br>Doomsday, Dark Ritual, black land<br>Doomsday, three Petals<br>Tutor, Petal, Dark Ritual, Street Wraith, blue land<br>Tutor, Lion’s Eye Diamond, Edge of Autumn, blue land</td></tr>
+          <tr><td>Turn 2</td><td class="p">133</td><td style="padding-left:1rem">Doomsday, Dark Ritual, tapped dual<br>Tutor, Dark Ritual, Underground Sea<br>Doomsday, Cabal Ritual, Underground Sea, Island</td></tr>
+          <tr><td>Turn 1, protected</td><td class="p">223</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Underground Sea, Daze<br>Doomsday, Tutor, Petal, Dark Ritual, Force of Will</td></tr>
+          <tr><td>Turn 2, protected</td><td class="p">692</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Swamp, Thoughtseize<br>Tutor, Dark Ritual, Underground Sea, Force of Will, blue card</td></tr>
+        </table></div>
+        <p>A fetch counts as whatever it can find in your list, so with Underground Seas every blue or black fetch is the same kind.</p>
+
+        <h2>What both numbers leave out</h2>
+        <ul>
+          <li>The opponent. Doomsday cast is a hit, whatever happens next.</li>
+          <li>The mulligan number counts only sure hands. You would also keep good gambles, so it is low, more so on the draw.</li>
+          <li>Both run low by different amounts. A gap of a point or two is not a real difference.</li>
+        </ul>`;
     }
 
     function drawDeck() {
@@ -481,6 +555,7 @@
     $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; S.bottom = []; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
     $('counts').onchange = fromCounts;
     $('deal').onclick = deal;
+    $('view').onclick = (e) => { const v = e.target.dataset.v; if (!v) return; for (const b of $('view').children) b.classList.toggle('on', b === e.target); $('tool').hidden = v !== 'tool'; $('how').hidden = v !== 'how'; if (v === 'how') drawHow(); };
     $('missing').onchange = () => { drawGoal(); deal(); };
     $('result').addEventListener('toggle', (e) => { if (e.target.classList.contains('why')) { S.why = e.target.open; save(); } }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
