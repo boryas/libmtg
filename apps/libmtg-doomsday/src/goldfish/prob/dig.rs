@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use libmtg_engine::{CardDef, Color, ObjId, PlayerId, PlayerState, SimState, Zone};
 use serde::{Deserialize, Serialize};
 
-use super::{Pay, Prob};
+use super::{Pay, Prob, Shuffled};
 use crate::goldfish::oracle::library_for;
 use crate::goldfish::plan::{self, Goal};
 use crate::goldfish::recipe;
@@ -94,6 +94,8 @@ pub struct Question<'a> {
     pub catalog: &'a HashMap<String, CardDef>,
     pub deck: &'a [(String, i32, String)],
     pub hand: &'a [String],
+    /// Cards of a mulliganed hand put on the bottom of the library.
+    pub bottom: &'a [String],
     pub cutoff: u32,
     pub on_play: bool,
     pub hit: Hit,
@@ -116,7 +118,7 @@ impl Question<'_> {
     /// Protection that works from the opening hand whatever the line draws or casts: Daze
     /// with an Island to bounce, or a pitch card and a blue card no line spends.
     pub fn secured(&self) -> Option<Vec<String>> {
-        let p = self.prob(&library_for(self.deck, self.hand));
+        let p = self.prob(&self.library());
         let part = |id: ObjId| p.def(id).and_then(|d| recipe::defence_class(p.name(id), d));
         let find = |want: &str, not: Option<ObjId>| p.hand.iter().copied().find(|&id| Some(id) != not && part(id) == Some(want) && !p.facts(id).look());
         let name = |id: ObjId| p.name(id).to_string();
@@ -129,7 +131,18 @@ impl Question<'_> {
     }
 
     fn prob(&self, library: &[String]) -> Prob {
-        Prob::for_hit(self.catalog, self.hand, library, self.cutoff, self.hit.clone())
+        Prob::for_hit(self.catalog, self.hand, library, self.bottom, self.cutoff, self.hit.clone())
+    }
+
+    /// The library above the bottomed cards.
+    fn library(&self) -> Vec<String> {
+        let mut library = library_for(self.deck, self.hand);
+        for b in self.bottom {
+            if let Some(i) = library.iter().position(|c| c == b) {
+                library.swap_remove(i);
+            }
+        }
+        library
     }
 
     fn strips(&self, name: &str) -> bool {
@@ -138,7 +151,7 @@ impl Question<'_> {
 
     /// Scores lines of this hand, with the library's copies of `ignore` counted as blanks.
     pub fn scorer(&self, ignore: &[String]) -> Scorer {
-        let library: Vec<String> = library_for(self.deck, self.hand)
+        let library: Vec<String> = self.library()
             .into_iter()
             .map(|c| if ignore.contains(&c) { INERT.to_string() } else { c })
             .collect();
@@ -146,19 +159,20 @@ impl Question<'_> {
             Some(held) if self.hit == Hit::Protected => Hit::Holding(held),
             _ => self.hit.clone(),
         };
-        Scorer { prob: Prob::for_hit(self.catalog, self.hand, &library, self.cutoff, hit), on_play: self.on_play }
+        let bottom: Vec<String> = self.bottom.iter().map(|c| if ignore.contains(c) { INERT.to_string() } else { c.clone() }).collect();
+        Scorer { prob: Prob::for_hit(self.catalog, self.hand, &library, &bottom, self.cutoff, hit), on_play: self.on_play }
     }
 
     /// Per step, why it cannot be done when every card drawn is a blank.
     pub fn problems(&self, line: &[Step]) -> Vec<Option<String>> {
-        let mut p = self.prob(&library_for(self.deck, self.hand));
+        let mut p = self.prob(&self.library());
         p.line = Some(Vec::new());
         p.try_line(line)
     }
 
     /// Library cards that, drawn alone, complete the hand before any look is taken.
     pub fn outs(&self) -> Vec<(String, u32)> {
-        let library = library_for(self.deck, self.hand);
+        let library = self.library();
         let mut st = SimState::new(PlayerState::new("us"), PlayerState::new("opp"));
         for n in self.hand.iter().chain(&library) {
             st.catalog.entry(n.clone()).or_insert_with(|| self.catalog[n].clone());
@@ -188,7 +202,7 @@ impl Question<'_> {
 
     /// The plan if the hand already has one, rendered.
     pub fn guaranteed(&self) -> Option<String> {
-        let library = library_for(self.deck, self.hand);
+        let library = self.library();
         let p = self.prob(&library);
         if !satisfied(&p.state, &self.hit, self.cutoff) {
             return None;
@@ -198,7 +212,7 @@ impl Question<'_> {
 
     /// Cards a line can look with or strip with, and lands, in hand.
     pub fn playable(&self) -> Vec<(String, &'static str)> {
-        let p = self.prob(&library_for(self.deck, self.hand));
+        let p = self.prob(&self.library());
         let mut out: Vec<(String, &'static str)> = Vec::new();
         for (&id, n) in p.hand.iter().zip(self.hand) {
             let f = p.facts(id);
@@ -218,7 +232,7 @@ impl Question<'_> {
 
     /// A land in the library that [`Step::Surveil`] can find.
     pub fn surveil_land(&self) -> Option<String> {
-        let p = self.prob(&library_for(self.deck, self.hand));
+        let p = self.prob(&self.library());
         p.surveil_land().map(|id| p.name(id).to_string())
     }
 
@@ -294,7 +308,7 @@ impl Question<'_> {
                 }
             }
         }
-        let mut probe = self.prob(&library_for(self.deck, self.hand));
+        let mut probe = self.prob(&self.library());
         probe.line = Some(Vec::new());
         let mut lines: Vec<Vec<Step>> = Vec::new();
         for l in raw {
@@ -550,7 +564,7 @@ impl Prob {
     }
 
     fn surveil_land(&self) -> Option<ObjId> {
-        (0..self.lib.len()).filter(|&c| self.facts[c].is_land && self.facts[c].etb_surveil == 1).find_map(|c| self.lib[c].last().copied())
+        self.searchable().into_iter().find(|&id| self.facts(id).is_land && self.facts(id).etb_surveil == 1)
     }
 
     /// Why [`Step::Surveil`] of fetch `n` cannot be taken before step `next`.
@@ -568,24 +582,18 @@ impl Prob {
         }
     }
 
-    fn surveil_fetch(&mut self, fetch: ObjId, land: ObjId) -> Vec<ObjId> {
+    fn surveil_fetch(&mut self, fetch: ObjId, land: ObjId) -> Shuffled {
         self.state.rezone(fetch, Zone::Graveyard);
+        let shuffled = self.shuffle();
         self.remove_from_lib(land);
         self.state.rezone_onto_battlefield(land, true);
-        let shuffled = std::mem::take(&mut self.top);
-        for &id in &shuffled {
-            self.push_class(id);
-        }
         shuffled
     }
 
-    fn undo_surveil_fetch(&mut self, fetch: ObjId, land: ObjId, shuffled: Vec<ObjId>) {
-        for &id in shuffled.iter().rev() {
-            self.remove_from_lib(id);
-        }
-        self.top = shuffled;
+    fn undo_surveil_fetch(&mut self, fetch: ObjId, land: ObjId, shuffled: Shuffled) {
         self.state.rezone(land, Zone::Library);
         self.push_class(land);
+        self.unshuffle(shuffled);
         self.state.rezone_onto_battlefield(fetch, false);
     }
 
@@ -832,7 +840,7 @@ impl Prob {
 /// Per target, the fewest single-card outs with which `line` finds one at least that
 /// often, counting the library's nonland cards as the outs; `None` past `max`.
 pub fn outs_needed<const N: usize>(q: &Question, line: &[Step], targets: [f64; N], max: usize) -> [Option<usize>; N] {
-    let library = library_for(q.deck, q.hand);
+    let library = q.library();
     let blanks: Vec<usize> = (0..library.len()).filter(|&i| !q.catalog[&library[i]].is_land()).collect();
     let find = |k: usize| {
         let mut lib = library.clone();
@@ -842,7 +850,8 @@ pub fn outs_needed<const N: usize>(q: &Question, line: &[Step], targets: [f64; N
             }
         }
         blanks.iter().take(k).for_each(|&i| lib[i] = "Doomsday".to_string());
-        let mut p = Prob::for_hit(q.catalog, q.hand, &lib, q.cutoff, Hit::Find(vec!["Doomsday".to_string()]));
+        let bottom: Vec<String> = q.bottom.iter().map(|c| if q.catalog[c.as_str()].is_land() { c.clone() } else { INERT.to_string() }).collect();
+        let mut p = Prob::for_hit(q.catalog, q.hand, &lib, &bottom, q.cutoff, Hit::Find(vec!["Doomsday".to_string()]));
         p.line = Some(line.to_vec());
         p.p_cast(q.on_play)
     };
@@ -894,7 +903,7 @@ mod tests {
 
     fn ask<R>(hit: Hit, f: impl FnOnce(&Question) -> R) -> R {
         let (catalog, deck, hand) = (build_catalog(), deck(), HAND.map(String::from));
-        f(&Question { catalog: &catalog, deck: &deck, hand: &hand, cutoff: 2, on_play: true, hit })
+        f(&Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit })
     }
 
     /// P(none of `outs` among `seen` cards of `library`).
@@ -942,6 +951,22 @@ mod tests {
         assert_eq!(ask(Hit::Cast, |q| q.problems(&mid_turn))[1].as_deref(), Some("it has to be the last thing that turn"));
         let then_ponder = [l, line(&[("cast", "Ponder")])].concat();
         assert!(ask(Hit::Cast, |q| q.lines()).contains(&then_ponder));
+    }
+
+    /// A bottomed Ritual is no out until a fetch shuffles it back in.
+    #[test]
+    fn a_bottomed_card_is_drawn_only_after_a_shuffle() {
+        let (catalog, deck) = (build_catalog(), deck());
+        let hand = ["Doomsday", "Underground Sea", "Polluted Delta", "Force of Will", "Murktide Regent", "Thoughtseize"].map(String::from);
+        let bottom = ["Dark Ritual".to_string()];
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: 2, on_play: true, hit: Hit::Cast };
+        let still = line(&[("land", "Underground Sea"), ("pass", ""), ("land", "Polluted Delta")]);
+        let p = q.scorer(&[]).score(&still, 0).p;
+        assert!((p - 5.0 / 53.0).abs() < 1e-9, "{p}");
+        let shuffled = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea")]);
+        let p = q.scorer(&[]).score(&shuffled, 0).p;
+        assert!((p - 6.0 / 53.0).abs() < 1e-9, "{p}");
+        assert_eq!(q.outs().iter().map(|o| o.1).sum::<u32>(), 5);
     }
 
     #[test]

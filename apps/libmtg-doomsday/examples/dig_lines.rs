@@ -36,8 +36,10 @@ fn main() {
     let rule = (cutoff as usize - 1) + if hit == Hit::Protected { 2 } else { 0 };
     let mull = reach(&odds[rule], 7, 4);
     for text in std::fs::read_to_string(&a[1]).unwrap().lines() {
+        let (text, under) = text.split_once(';').unwrap_or((text, ""));
         let hand: Vec<String> = text.split('|').map(str::to_string).collect();
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, cutoff, on_play: a[3] != "draw", hit: hit.clone() };
+        let bottom: Vec<String> = under.split('|').filter(|c| !c.is_empty()).map(str::to_string).collect();
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff, on_play: a[3] != "draw", hit: hit.clone() };
         println!("\n{text}\n  outs {:?}  guaranteed {}", q.outs(), q.guaranteed().is_some());
         let t = std::time::Instant::now();
         let lines = q.lines();

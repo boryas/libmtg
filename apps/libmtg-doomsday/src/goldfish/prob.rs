@@ -93,6 +93,8 @@ pub struct Prob {
     hand: Vec<ObjId>,
     lib: Vec<Vec<ObjId>>,
     top: Vec<ObjId>,
+    /// Library cards no draw or look reaches before a shuffle.
+    bottom: Vec<ObjId>,
     turn: u32,
     spent: Spent,
     /// Looks cast this turn (under `PROB_DEVELOP_EARLY` a plain land drop precedes them).
@@ -137,12 +139,13 @@ pub struct Prob {
 
 impl Prob {
     pub fn new(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], cutoff: u32) -> Prob {
-        Prob::for_hit(catalog, hand, library, cutoff, dig::Hit::Cast)
+        Prob::for_hit(catalog, hand, library, &[], cutoff, dig::Hit::Cast)
     }
 
-    fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], cutoff: u32, hit: dig::Hit) -> Prob {
+    /// `library` is the part in random order; `bottom` lies under it.
+    fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], bottom: &[String], cutoff: u32, hit: dig::Hit) -> Prob {
         let mut state = SimState::new(PlayerState::new("us"), PlayerState::new("opp"));
-        for n in hand.iter().chain(library.iter()) {
+        for n in hand.iter().chain(library).chain(bottom) {
             if let Some(d) = catalog.get(n) {
                 state.catalog.entry(n.clone()).or_insert_with(|| d.clone());
             }
@@ -150,6 +153,7 @@ impl Prob {
         let who = PlayerId::Us;
         let hand_ids: Vec<ObjId> = hand.iter().map(|n| state.place_card(who, n, Zone::Hand { known: false })).collect();
         let lib_ids: Vec<ObjId> = library.iter().map(|n| state.place_card(who, n, Zone::Library)).collect();
+        let bottom_ids: Vec<ObjId> = bottom.iter().map(|n| state.place_card(who, n, Zone::Library)).collect();
         state.current_turn = 1;
         let mut p = Prob {
             state,
@@ -162,6 +166,7 @@ impl Prob {
             hand: hand_ids.clone(),
             lib: vec![Vec::new()],
             top: Vec::new(),
+            bottom: bottom_ids.clone(),
             turn: 1,
             spent: Spent::default(),
             looked: 0,
@@ -194,7 +199,7 @@ impl Prob {
             weight: 1.0,
             opening: hand_ids.clone(),
         };
-        for &id in hand_ids.iter().chain(lib_ids.iter()) {
+        for &id in hand_ids.iter().chain(&lib_ids).chain(&bottom_ids) {
             let c = p.classify(id);
             p.class_of.insert(id, c);
         }
@@ -362,6 +367,7 @@ impl Prob {
         let mut k = self.position_key();
         k.push(SEP);
         k.extend(self.lib.iter().map(|v| v.len() as u8));
+        k.push(self.bottom.len() as u8);
         if self.line.is_some() {
             k.extend([SEP, self.at as u8]);
         }
@@ -474,17 +480,39 @@ impl Prob {
         self.state.permanents_of(self.who).filter(|p| self.facts(p.id).is_land).map(|p| p.id).collect()
     }
 
+    /// One card of each class a search of the library finds, the known top aside.
+    fn searchable(&self) -> Vec<ObjId> {
+        self.lib.iter().filter_map(|v| v.last().copied()).chain(self.bottom.iter().copied()).collect()
+    }
+
+    /// Shuffle the library: the known top and the bottom join the random part.
+    fn shuffle(&mut self) -> Shuffled {
+        let s = Shuffled { top: std::mem::take(&mut self.top), bottom: std::mem::take(&mut self.bottom) };
+        for &id in s.top.iter().chain(&s.bottom) {
+            self.push_class(id);
+        }
+        s
+    }
+
+    fn unshuffle(&mut self, s: Shuffled) {
+        for &id in s.bottom.iter().rev().chain(s.top.iter().rev()) {
+            self.remove_from_lib(id);
+        }
+        self.top = s.top;
+        self.bottom = s.bottom;
+    }
+
     /// The library card a fetch finds for `color`: a dual first, from the unknown library.
     fn fetch_target(&self, color: Color) -> Option<ObjId> {
         let mut best: Option<(u8, ObjId)> = None;
-        for (c, v) in self.lib.iter().enumerate() {
-            let f = &self.facts[c];
-            if v.is_empty() || !f.is_land || f.fetch || f.enters_tapped || !f.makes(color) {
+        for id in self.searchable() {
+            let f = self.facts(id);
+            if !f.is_land || f.fetch || f.enters_tapped || !f.makes(color) {
                 continue;
             }
             let score = u8::from(f.black) + u8::from(f.blue);
             if best.map_or(true, |(s, _)| score > s) {
-                best = Some((score, *v.last().unwrap()));
+                best = Some((score, id));
             }
         }
         best.map(|(_, id)| id)
@@ -492,9 +520,10 @@ impl Prob {
 
     /// Crack a fetch in play: it goes to the graveyard, the target enters untapped, the
     /// known top is shuffled away. Returns what to undo with.
-    fn crack(&mut self, fetch: ObjId, color: Color) -> Option<(ObjId, Vec<ObjId>)> {
+    fn crack(&mut self, fetch: ObjId, color: Color) -> Option<(ObjId, Shuffled)> {
         let target = self.fetch_target(color)?;
         self.state.rezone(fetch, Zone::Graveyard);
+        let shuffled = self.shuffle();
         // `PROB_FETCH_KEEP` (test only): leave the target's slot in the unknown library,
         // reproducing the old oracle's fetch model.
         if std::env::var_os("PROB_FETCH_KEEP").is_none() {
@@ -507,18 +536,10 @@ impl Prob {
             self.lib[c].push(stand_in);
         }
         self.state.rezone_onto_battlefield(target, false);
-        let shuffled = std::mem::take(&mut self.top);
-        for &id in &shuffled {
-            self.push_class(id);
-        }
         Some((target, shuffled))
     }
 
-    fn uncrack(&mut self, fetch: ObjId, target: ObjId, shuffled: Vec<ObjId>) {
-        for &id in shuffled.iter().rev() {
-            self.remove_from_lib(id);
-        }
-        self.top = shuffled;
+    fn uncrack(&mut self, fetch: ObjId, target: ObjId, shuffled: Shuffled) {
         self.state.rezone(target, Zone::Library);
         if std::env::var_os("PROB_FETCH_KEEP").is_none() {
             self.push_class(target);
@@ -527,6 +548,7 @@ impl Prob {
             self.lib[c].pop();
             self.lib[c].push(target);
         }
+        self.unshuffle(shuffled);
         self.state.rezone_onto_battlefield(fetch, false);
     }
 
@@ -1200,13 +1222,18 @@ impl Prob {
         for pays in self.payments(&f.mana_cost) {
             self.option();
             let v = self.with_payment(&pays, |p| {
-                let Some(dd) = p.lib[dd_class].pop() else { return 0.0 };
+                let shuffled = p.shuffle();
+                let Some(dd) = p.lib[dd_class].pop() else {
+                    p.unshuffle(shuffled);
+                    return 0.0;
+                };
                 p.to_graveyard(card);
-                let saved_top = std::mem::replace(&mut p.top, vec![dd]);
+                p.top = vec![dd];
                 let v = p.value();
-                p.top = saved_top;
+                p.top.clear();
                 p.to_hand(card);
                 p.lib[dd_class].push(dd);
+                p.unshuffle(shuffled);
                 v
             });
             self.option_valued(v, None);
@@ -1282,13 +1309,13 @@ impl Prob {
                     for &id in seen {
                         o.push_class(id);
                     }
-                    let saved = std::mem::take(&mut o.top);
+                    let shuffled = o.shuffle();
                     o.option();
                     let v = o.expect_draw();
                     o.option_valued(v, Some("shuffled and drew"));
                     best = best.max(v);
                     o.chosen(choice);
-                    o.top = saved;
+                    o.unshuffle(shuffled);
                     for &id in seen {
                         o.remove_from_lib(id);
                     }
@@ -1440,12 +1467,18 @@ impl Pay {
     }
 }
 
+/// What [`Prob::shuffle`] took from the known top and from the bottom.
+struct Shuffled {
+    top: Vec<ObjId>,
+    bottom: Vec<ObjId>,
+}
+
 enum Undo {
     Float { black: bool },
     Tap(ObjId),
     PlayTap(ObjId),
-    CrackTap { fetch: ObjId, target: ObjId, shuffled: Vec<ObjId> },
-    PlayCrackTap { fetch: ObjId, target: ObjId, shuffled: Vec<ObjId> },
+    CrackTap { fetch: ObjId, target: ObjId, shuffled: Shuffled },
+    PlayCrackTap { fetch: ObjId, target: ObjId, shuffled: Shuffled },
     Petal(ObjId),
 }
 

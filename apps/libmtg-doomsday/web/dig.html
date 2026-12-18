@@ -101,6 +101,7 @@
           <label class="row" id="lookbox"><input type="checkbox" id="look" checked> with a cantrip or cycler</label>
         </div>
         <div class="hand" id="hand"></div>
+        <div class="row" id="bottom"></div>
         <details id="pickbox"><summary>Enter your own hand</summary>
           <p>Click a card above to take it out, and a name below to put it in. Or paste a hand:</p>
           <div class="row"><input id="paste" style="flex:1; min-width:12rem" placeholder="doomsday, underground sea, ponder, force of will" aria-label="Paste a hand"><button id="usepaste">Use this hand</button><button id="clear">Clear</button></div>
@@ -129,7 +130,7 @@
           <li>The mulligan number is the chance that one of your next hands has a guaranteed Doomsday, with no help from draws. You would also keep some good gambles and draw out of some bad hands, so it is low too, more so on the draw.</li>
           <li>Protection means something you can use the turn you cast Doomsday: Force of Will or Misdirection with a blue card to pitch, Daze with an Island, or a Thoughtseize or Duress you can also pay for, that turn or earlier. Force of Negation is not free on your own turn, so it does not count.</li>
           <li>If your hand already holds protection, the line keeps it and never pitches it away.</li>
-          <li>In a hand of fewer than seven, the cards you bottomed count as shuffled into the library.</li>
+          <li>In a hand of fewer than seven, the cards you say you put on the bottom cannot be drawn until a fetch, a Ponder or a tutor shuffles. If you do not say which they were, they count as unknown cards.</li>
         </ul>
       </details>
     </main>
@@ -179,14 +180,14 @@
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const pct = (p) => (100 * p).toFixed(1) + '%';
     const share = (p) => p > 0 && p < 0.0005 ? 'under 0.1%' : pct(p);
-    const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, plain: false };
+    const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, bottom: [], plain: false };
     try { Object.assign(S, JSON.parse(localStorage.getItem('keep-or-dig') || '{}')); } catch { /* a private window */ }
     const save = () => { try { localStorage.setItem('keep-or-dig', JSON.stringify(S)); } catch { /* a private window */ } };
 
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261218-dig5', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -205,7 +206,7 @@
     let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
 
-    const ask = (more) => ({ deck: S.deck, hand: S.hand, turn: S.turn, protect: S.protect, draw: !!S.draw, ignore: [...ignore], ...more });
+    const ask = (more) => ({ deck: S.deck, hand: S.hand, bottom: S.bottom, turn: S.turn, protect: S.protect, draw: !!S.draw, ignore: [...ignore], ...more });
     const flat = (t) => { const out = [...t[0]]; if (S.turn > 1 && t[1].length) out.push({ do: 'pass' }, ...t[1]); return out; };
     const split = (line) => { const i = line.findIndex((s) => s.do === 'pass'); return i < 0 ? [line, []] : [line.slice(0, i), line.slice(i + 1)]; };
     const rule = () => S.turn - 1 + (S.protect ? 2 : 0);
@@ -225,6 +226,7 @@
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
       H = null; now = null; needed = null; why = null; found = []; edited = false; turns = [[], []];
+      S.bottom = (S.bottom || []).slice(0, Math.max(0, 7 - S.hand.length));
       save(); drawHand();
       if (!D) return;
       if (S.hand.length < 4) { $('handnote').textContent = S.hand.length ? 'Pick at least four cards.' : ''; return draw(); }
@@ -310,8 +312,11 @@
         return `<button class="card" data-i="${i}" title="Take out ${esc(shown(n))}" style="border-color:var(--rule)"><span>${esc(shown(n))}</span>${text ? '' : `<img alt="${esc(n)}" src="https://api.scryfall.com/cards/named?exact=${encodeURIComponent(n)}&format=image&version=normal" onerror="this.remove()">`}</button>`;
       }).join('');
       if (!D) return;
+      const held = (n) => S.hand.concat(S.bottom).filter((h) => h === n).length;
+      const room = 7 - S.hand.length - S.bottom.length;
+      $('bottom').innerHTML = S.hand.length > 6 || S.hand.length < 4 ? '' : `<span>Put on the bottom</span>${S.bottom.map((n, i) => `<button data-b="${i}" title="Take ${esc(shown(n))} off the bottom">${esc(shown(n))} ×</button>`).join('')}${room > 0 ? `<select id="addbottom" aria-label="Add a card you put on the bottom"><option value="">${S.bottom.length ? 'another card…' : 'choose the cards you bottomed…'}</option>${D.cards.filter((c) => c.count > held(c.name)).map((c) => `<option value="${esc(c.name)}">${esc(shown(c.name))}</option>`).join('')}</select>` : ''}<span class="soft">${S.bottom.length ? 'They stay out of your draws until you shuffle.' : 'Leave this empty and they count as unknown cards.'}</span>`;
       $('picker').innerHTML = D.cards.map((c) => {
-        const free = c.count - S.hand.filter((h) => h === c.name).length;
+        const free = c.count - held(c.name);
         return `<button data-n="${esc(c.name)}" ${free < 1 || S.hand.length > 6 ? 'disabled' : ''}>${esc(shown(c.name))} <span class="soft">${free}</span></button>`;
       }).join('');
     }
@@ -397,9 +402,9 @@
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
         return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? '<span class="step draw">Draw for the turn</span>' : ''}${chips}${adds}</div>`;
       }).join('') + `<p class="soft" style="padding:0.2rem 0 0.6rem">The rest is automatic: as soon as Doomsday can be cast, it is, with whatever land, Petal and rituals you have.</p>`;
-      const total = D.total - S.hand.length;
+      const total = D.total - S.hand.length - S.bottom.length;
       $('outs').innerHTML = H.outs.length
-        ? `<div class="row outs"><span>Looking for</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}</div><p class="soft" style="margin-top:0.4rem">Any one of these would complete the hand, out of ${total} cards left. Mana or turns spent digging can put some out of reach, and the line’s number allows for that. Untick a card to stop counting it.</p>`
+        ? `<div class="row outs"><span>Cards that complete this hand</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}</div><p class="soft" style="margin-top:0.4rem">The page worked these out from your hand and your goal: drawn right now, any one of them makes Doomsday certain. There are ${total} cards you can draw from. One found too late or after its mana is spent does not count, so the line’s number can be worth fewer outs than this list. Untick a card to stop counting it at all.</p>`
         : `<p class="soft">No single card finishes this hand, so a hit needs at least two.</p>`;
     }
 
@@ -429,7 +434,7 @@
       $('rest').textContent = n[FILLER];
       const role = Object.fromEntries((D?.cards || []).map((c) => [c.name, c.role]));
       const hand = S.hand.map((h) => role[h] || h);
-      S.deck = Object.entries(n).filter(([, k]) => k).map(([c, k]) => `${k} ${c}`).join('\n'); S.plain = true; S.hand = hand.filter((h, i) => hand.slice(0, i + 1).filter((x) => x === h).length <= (n[h] || 0));
+      S.deck = Object.entries(n).filter(([, k]) => k).map(([c, k]) => `${k} ${c}`).join('\n'); S.plain = true; S.bottom = []; S.hand = hand.filter((h, i) => hand.slice(0, i + 1).filter((x) => x === h).length <= (n[h] || 0));
       ignore.clear();
       if (await loadDeck()) loadHand();
     }
@@ -445,11 +450,11 @@
     async function deal() {
       if (!D) return;
       $('deal').disabled = true; $('handnote').textContent = '';
-      const r = await quick.ask('dig_deal_web', ask({ hand: [], missing: $('missing').value, look: $('look').checked }));
+      const r = await quick.ask('dig_deal_web', ask({ hand: [], bottom: [], missing: $('missing').value, look: $('look').checked }));
       $('deal').disabled = false;
       if (r.error) { $('handnote').textContent = r.error; return; }
       const order = Object.fromEntries(D.cards.map((c, i) => [c.name, i]));
-      S.hand = r.hand.sort((a, b) => order[a] - order[b]); ignore.clear(); loadHand();
+      S.hand = r.hand.sort((a, b) => order[a] - order[b]); S.bottom = []; ignore.clear(); loadHand();
     }
 
     function usePaste() {
@@ -465,7 +470,7 @@
       }
       if (bad.length) { $('handnote').textContent = bad.join('. ') + '.'; return; }
       if (hand.length > 7) { $('handnote').textContent = `That is ${hand.length} cards.`; return; }
-      S.hand = hand; ignore.clear(); loadHand();
+      S.hand = hand; S.bottom = []; ignore.clear(); loadHand();
     }
 
     for (const id of ['turn', 'draw']) $(id).onclick = (e) => { if (e.target.dataset.v == null) return; S[id] = +e.target.dataset.v; drawGoal(); loadHand(); };
@@ -473,13 +478,15 @@
     $('floor').onchange = () => { S.floor = +$('floor').value; save(); if (H) { draw(); if (now?.p != null) rescore(round, now); } };
     $('decktab').onclick = (e) => { if (!e.target.dataset.v) return; S.tab = e.target.dataset.v; save(); drawDeck(); };
     let typing;
-    $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
+    $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; S.bottom = []; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
     $('counts').onchange = fromCounts;
     $('deal').onclick = deal;
     $('missing').onchange = () => { drawGoal(); deal(); };
     $('result').addEventListener('toggle', (e) => { if (e.target.classList.contains('why')) { S.why = e.target.open; save(); } }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
-    $('clear').onclick = () => { S.hand = []; ignore.clear(); loadHand(); };
+    $('clear').onclick = () => { S.hand = []; S.bottom = []; ignore.clear(); loadHand(); };
+    $('bottom').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; S.bottom = S.bottom.filter((_, i) => i !== +b.dataset.b); ignore.clear(); loadHand(); };
+    $('bottom').onchange = (e) => { if (e.target.id !== 'addbottom' || !e.target.value) return; S.bottom = [...S.bottom, e.target.value]; ignore.clear(); loadHand(); };
     $('hand').onclick = (e) => { const c = e.target.closest('[data-i]'); if (!c) return; S.hand = S.hand.filter((_, i) => i !== +c.dataset.i); $('pickbox').open = true; ignore.clear(); loadHand(); };
     $('picker').onclick = (e) => { const b = e.target.closest('[data-n]'); if (!b || b.disabled) return; S.hand = [...S.hand, b.dataset.n]; ignore.clear(); loadHand(); };
     $('turns').onclick = (e) => {

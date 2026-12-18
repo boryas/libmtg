@@ -363,6 +363,9 @@ mod dig_web {
         deck: String,
         #[serde(default)]
         hand: Vec<String>,
+        /// Cards of a mulliganed hand put on the bottom.
+        #[serde(default)]
+        bottom: Vec<String>,
         turn: u32,
         protect: bool,
         draw: bool,
@@ -399,17 +402,22 @@ mod dig_web {
     fn with_question<R>(ask: &Ask, f: impl FnOnce(&Question) -> R) -> Result<R, String> {
         CATALOG.with(|catalog| {
             let deck = main_deck(&ask.deck);
-            for (i, c) in ask.hand.iter().enumerate() {
-                let held = ask.hand[..=i].iter().filter(|h| *h == c).count() as i32;
-                let copies: i32 = deck.iter().filter(|(n, _, _)| n == c).map(|(_, q, _)| q).sum();
+            if ask.hand.len() + ask.bottom.len() > 7 {
+                return Err("A hand and the cards put on the bottom are seven cards at most.".to_string());
+            }
+            let drawn: Vec<&String> = ask.hand.iter().chain(&ask.bottom).collect();
+            for (i, c) in drawn.iter().enumerate() {
+                let held = drawn[..=i].iter().filter(|h| *h == c).count() as i32;
+                let copies: i32 = deck.iter().filter(|(n, _, _)| n == *c).map(|(_, q, _)| q).sum();
                 if held > copies {
                     return Err(if copies == 0 { format!("{c} is not in the deck.") } else { format!("The deck has only {copies} {c}.") });
                 }
             }
             let deck: Deck = deck.into_iter().map(|(n, q, b)| (known(catalog, &n), q, b)).collect();
             let hand: Vec<String> = ask.hand.iter().map(|n| known(catalog, n)).collect();
+            let bottom: Vec<String> = ask.bottom.iter().map(|n| known(catalog, n)).collect();
             let hit = if ask.protect { Hit::Protected } else { Hit::Cast };
-            Ok(f(&Question { catalog, deck: &deck, hand: &hand, cutoff: ask.turn, on_play: !ask.draw, hit }))
+            Ok(f(&Question { catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: ask.turn, on_play: !ask.draw, hit }))
         })
     }
 
@@ -454,7 +462,7 @@ mod dig_web {
     #[wasm_bindgen]
     pub fn dig_score_web(ask: &str) -> String {
         answer(ask, |ask| with_question(ask, |q| {
-            let key = format!("{}\n{:?}\n{} {} {} {:?}", ask.deck, ask.hand, ask.turn, ask.protect, ask.draw, ask.ignore);
+            let key = format!("{}\n{:?}\n{:?}\n{} {} {} {:?}", ask.deck, ask.hand, ask.bottom, ask.turn, ask.protect, ask.draw, ask.ignore);
             let a = SCORER.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.as_ref().map_or(true, |(k, _)| *k != key) {
@@ -500,7 +508,7 @@ mod dig_web {
                 if ask.missing == "random" {
                     return Ok(json!({ "hand": hand }));
                 }
-                let dealt = Ask { deck: ask.deck.clone(), hand: hand.clone(), line: vec![], ignore: vec![], missing: String::new(), ..*ask };
+                let dealt = Ask { deck: ask.deck.clone(), hand: hand.clone(), bottom: vec![], line: vec![], ignore: vec![], missing: String::new(), ..*ask };
                 let short = with_question(&dealt, |q| {
                     let looks = q.playable().iter().filter(|(n, k)| matches!(*k, "cast" | "cycle") && q.catalog[n].cards_seen_on_resolve() + u32::from(*k == "cycle") > 0).count();
                     if q.guaranteed().is_some() {
