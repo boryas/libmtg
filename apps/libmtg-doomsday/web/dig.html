@@ -49,6 +49,7 @@
     .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.2rem 0.2rem 0.6rem; }
     .step.draw { background: none; border: 1px dashed #3a5a8a; color: var(--soft); padding-right: 0.6rem; }
     .step.bad { background: #5a3226; }
+    .done { color: #9fd3a0; font-size: 0.85em; }
     .step button { border: 0; background: none; padding: 0 0.4rem; color: var(--soft); }
     .step button:hover { color: var(--ink); }
     .add { font-size: 0.82rem; padding: 0.15rem 0.5rem; border-style: dashed; background: none; }
@@ -187,7 +188,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261218-dig7', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig8', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -418,18 +419,23 @@
       const uniq = spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i);
       const cracked = flat(turns).filter((s) => s.do === 'crack' || s.do === 'surveil').map((s) => s.card);
       let at = 0;
+      const stages = why && JSON.stringify(why.line) === JSON.stringify(flat(turns)) ? why.stages : null;
+      const done = (st) => st ? `&nbsp;<span class="done" title="In this share of games the hand is sure right here. The rest is then played at once, whatever the line says next.">${share(st.p)} done</span>` : '';
       $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
         if (k === 1 && t.length) at++;
         const chips = t.map((s, i) => {
+          const idx = at;
           const why = bad[at++];
+          const here = stages?.find((st) => st.step === idx);
+          const idle = stages && s.do === 'cast' && !why && !stages.some((st) => st.step == null ? st.turn > k + 1 : st.step >= idx);
           const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
-          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
+          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${done(here)}${idle ? '&nbsp;<span class="soft" title="No game is won at or after this step. Casting it earlier, or only once an out shows up, is what the done shares count.">(adds nothing here)</span>' : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
         }).join('');
         const held = turns.slice(0, k + 1).flat().filter((s) => s.do === 'land' && H.playable.some(([n, kind]) => n === s.card && kind === 'fetch')).map((s) => s.card);
         for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
         const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
-        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? '<span class="step draw">Draw for the turn</span>' : ''}${chips}${adds}</div>`;
+        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn${done(stages?.find((st) => st.step == null && st.turn === k + 1))}</span>` : ''}${chips}${adds}</div>`;
       }).join('') + '';
       const total = D.total - S.hand.length - S.bottom.length;
       $('outs').innerHTML = H.outs.length
@@ -453,7 +459,7 @@
         <p>A hand is sure when Doomsday can be cast by your turn limit with the cards in it alone. A planner checks land drops, colours, fetches, Petals, rituals and Lion’s Eye Diamond. With protection, it must also hold Force of Will or Misdirection with a blue card, Daze with an Island, or a discard spell it can pay for.</p>
 
         <h2>The dig number</h2>
-        <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left.</p>
+        <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left. The line stops there and the sure play is made at once: a Personal Tutor still in hand is cast that turn, not where the line lists it.</p>
         <p>The formula under the number is the one-card version:</p>
         <p class="calc" style="margin-left:1rem">6 outs, 53 cards. Ponder, then the turn-2 draw:<br>1 − P(Ponder’s 3 miss) × P(shuffle + draw misses) × P(turn-2 draw misses)<br>= 1 − (47/53 × 46/52 × 45/51) × 47/53 × 46/52 = <b>45.7%</b></p>
         <ul>
