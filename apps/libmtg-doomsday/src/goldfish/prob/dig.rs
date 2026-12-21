@@ -930,7 +930,7 @@ impl Prob {
     fn surveil_value(&mut self, fetch: ObjId, land: ObjId) -> f64 {
         let shuffled = self.surveil_fetch(fetch, land);
         let mut acc = 0.0;
-        self.with_seen(1, &mut |o: &mut Prob, seen: &[ObjId]| {
+        self.with_seen(1, 0, &mut |o: &mut Prob, seen: &[ObjId]| {
             let card = seen[0];
             let choice = o.choose();
             o.option();

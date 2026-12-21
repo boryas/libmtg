@@ -741,18 +741,16 @@ impl Prob {
         v
     }
 
-    /// An upper bound on the new cards this position can still put in hand: the draw steps
-    /// before the cutoff, and for each look in hand the cards it draws or leaves known on
-    /// top, where another draw can take them.
+    /// An upper bound on the new cards this position can still put in hand: one for each
+    /// draw step before the cutoff and, for each look in hand, the cards it takes. A card a
+    /// look leaves known on top reaches the hand only through another of these.
     fn acquirable(&self) -> usize {
-        let sight = |f: &Facts| match f.dig.filter(|_| f.cantrip) {
+        let takes = |f: &Facts| match f.dig.filter(|_| f.cantrip) {
             Some(DigShape::DrawPutBack { draw, .. }) => draw,
-            Some(DigShape::LookMayShuffleDraw { look }) => look,
-            Some(DigShape::ScryDraw { n }) | Some(DigShape::SurveilDraw { n }) => n.max(1),
             Some(DigShape::DigTake { take, .. }) => take,
-            None => 1,
+            _ => 1,
         };
-        let looks: u32 = self.looks.iter().filter(|id| self.hand.contains(id)).map(|&id| sight(self.facts(id))).sum();
+        let looks: u32 = self.looks.iter().filter(|id| self.hand.contains(id)).map(|&id| takes(self.facts(id))).sum();
         looks as usize + (self.cutoff - self.turn) as usize
     }
 
@@ -1412,7 +1410,9 @@ impl Prob {
         best
     }
 
-    fn with_seen<R>(&mut self, k: usize, f: &mut dyn FnMut(&mut Prob, &[ObjId]) -> R, combine: &mut dyn FnMut(f64, R)) {
+    /// `f` over each set of `k` cards the top of the library can show, of which `taken`
+    /// at most go to hand.
+    fn with_seen<R>(&mut self, k: usize, taken: usize, f: &mut dyn FnMut(&mut Prob, &[ObjId]) -> R, combine: &mut dyn FnMut(f64, R)) {
         let from_top: Vec<ObjId> = self.top.iter().take(k).copied().collect();
         let rest = k - from_top.len();
         let saved_top: Vec<ObjId> = self.top.drain(..from_top.len()).collect();
@@ -1420,7 +1420,7 @@ impl Prob {
             let r = f(self, &from_top);
             combine(1.0, r);
         } else {
-            let groups = self.groups(k);
+            let groups = self.groups(taken);
             for (window, p) in self.windows(rest, &groups) {
                 let mut ids = from_top.clone();
                 for &g in &window {
@@ -1443,7 +1443,7 @@ impl Prob {
         let mut acc = 0.0;
         match shape {
             DigShape::DrawPutBack { draw, put_back } => {
-                self.with_seen(draw as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
+                self.with_seen(draw as usize, draw as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
                     for &id in seen {
                         o.to_hand(id);
                     }
@@ -1455,7 +1455,7 @@ impl Prob {
                 }, &mut |p, v| acc += p * v);
             }
             DigShape::LookMayShuffleDraw { look } => {
-                self.with_seen(look as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
+                self.with_seen(look as usize, 1, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
                     let choice = o.choose();
                     for i in 0..seen.len() {
@@ -1489,7 +1489,7 @@ impl Prob {
                 }, &mut |p, v| acc += p * v);
             }
             DigShape::SurveilDraw { n } | DigShape::ScryDraw { n } => {
-                self.with_seen(n as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
+                self.with_seen(n as usize, 1, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
                     let choice = o.choose();
                     for i in 0..seen.len() {
@@ -1514,7 +1514,7 @@ impl Prob {
                 }, &mut |p, v| acc += p * v);
             }
             DigShape::DigTake { n, take } => {
-                self.with_seen(n as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
+                self.with_seen(n as usize, take as usize, &mut |o: &mut Prob, seen: &[ObjId]| {
                     let mut best = 0.0f64;
                     let choice = o.choose();
                     for keep in subsets(seen.len(), (take as usize).min(seen.len())) {
