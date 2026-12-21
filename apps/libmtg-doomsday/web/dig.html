@@ -60,12 +60,14 @@
     .more[open] { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
     .step.bad { background: #5a3226; }
     .branch { align-self: stretch; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; }
-    .branch > summary { cursor: pointer; }
-    .branch > summary { list-style: none; }
+    .branch > summary { cursor: pointer; list-style: none; display: flex; gap: 0.35rem; align-items: baseline; padding: 0.3rem 0.6rem; border-radius: 5px; background: var(--well); border: 1px solid var(--rule); }
+    .branch > summary:hover { border-color: #3a5a8a; }
     .branch > summary::-webkit-details-marker { display: none; }
-    .branch > summary::after { content: ' ▸'; color: var(--soft); }
-    .branch[open] > summary::after { content: ' ▾'; }
-    .mark { display: inline-block; width: 1.1rem; color: #9fd3a0; }
+    .branch > summary::before { content: '▸'; color: var(--accent); width: 0.8rem; flex: none; }
+    .branch[open] > summary::before { content: '▾'; }
+    .branch > summary::after { content: 'show'; margin-left: auto; padding-left: 0.8rem; color: var(--accent); font-size: 0.82rem; }
+    .branch[open] > summary::after { content: 'hide'; }
+    .mark { color: #9fd3a0; }
     .branch.go > summary .mark, .branch.miss > summary .mark { color: var(--mull); }
     .branch > summary b { color: #9fd3a0; }
     .branch table { font-size: 0.92em; }
@@ -77,7 +79,9 @@
     .branch td, .branch th { vertical-align: top; }
     .tag { white-space: nowrap; color: #9fd3a0; }
     .tag.miss { color: var(--soft); }
-    table.by { max-width: 30rem; margin-top: 0.8rem; }
+    table.by { width: auto; margin-top: 0.8rem; }
+    table.by th, table.by td { white-space: nowrap; padding-right: 0; }
+    table.by th:not(:first-child), table.by td.p { text-align: right; width: auto; padding-left: 1.6rem; }
     table.by tr.asked td { font-weight: 600; color: var(--ink); }
     @media (max-width: 600px) { .branch { margin-left: 0.4rem; } }
     table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
@@ -212,7 +216,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig26', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig27', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -397,7 +401,13 @@
         const mulligan = ladder.length ? pct(1 - ladder.reduce((t, k) => t * (1 - D.odds[r][k]), 1)) : '–';
         return `<tr class="${r === asked ? 'asked' : ''}"><td>${name}</td><td class="p">${shown}</td><td class="p">${mulligan}</td></tr>`;
       }).join('');
+      const hit = ladder.map((k) => D.odds[asked][k]);
+      const none = hit.reduce((t, h) => t * (1 - h), 1);
+      const sum = why.stages.length > 1 ? `<p class="calc">This line is the sum of its ✓ branches below: ${why.stages.map((st) => share(st.p)).join(' + ')}.</p>` : '';
+      const product = !ladder.length ? '' : ladder.length === 1 ? `<p class="calc">Mulligan: a fresh ${ladder[0]} is sure <b>${pct(hit[0])}</b> of the time.</p>`
+        : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>.</p>`;
       return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
+        ${sum}${product}
         ${why.coarse ? '<p class="soft">This line has too many branches to sort its misses by the other standards.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
 
