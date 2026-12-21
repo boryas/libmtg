@@ -251,6 +251,8 @@ impl Question<'_> {
                 if f.fetch { "fetch" } else { "land" }
             } else if f.free_cycle {
                 "cycle"
+            } else if f.tutor {
+                "tutor"
             } else if f.look() || p.is_strip(id) {
                 "cast"
             } else {
@@ -274,6 +276,7 @@ impl Question<'_> {
     /// The lines that look most on turn 1 come first.
     pub fn lines(&self) -> Vec<Vec<Step>> {
         let playable = self.playable();
+        let tutors: Vec<String> = playable.iter().filter(|(_, kind)| *kind == "tutor").map(|(n, _)| n.clone()).collect();
         let mut lands: Vec<(String, &str)> = Vec::new();
         let mut looks: Vec<String> = Vec::new();
         let strips_help = self.hit == Hit::Protected && self.secured().is_none();
@@ -309,6 +312,11 @@ impl Question<'_> {
                     // A discard spell on the last turn is the planner's to fit in.
                     let last = if self.cutoff == 1 { &order[..] } else { &order[split..] };
                     if last.iter().any(|n| self.strips(n)) {
+                        continue;
+                    }
+                    // The card a tutor puts on top is drawn by the next look or draw step:
+                    // as the last turn's last look it finds nothing, and is better held.
+                    if last.last().is_some_and(|n| tutors.contains(n)) {
                         continue;
                     }
                     let (now, later) = order.split_at(split);
@@ -348,7 +356,10 @@ impl Question<'_> {
             }
         }
         let all = lines.clone();
-        lines.retain(|l| !all.iter().any(|m| m.len() > l.len() && m.starts_with(l)));
+        // A line with more looks replaces its prefix, unless the extra is a tutor: holding
+        // one until Doomsday is certain is a line of its own.
+        let blind = |s: &Step| matches!(s, Step::Cast(n) if tutors.contains(n));
+        lines.retain(|l| !all.iter().any(|m| m.len() > l.len() && m.starts_with(l) && !m[l.len()..].iter().any(blind)));
         let early = |l: &Vec<Step>| l.iter().take_while(|s| **s != Step::Pass).filter(|s| matches!(s, Step::Cast(_))).count();
         lines.sort_by_key(|l| (std::cmp::Reverse(early(l)), l.len()));
         lines.truncate(MAX_LINES);
@@ -1113,6 +1124,22 @@ mod tests {
         let p = q.scorer(&[]).score(&shuffled, 0).p;
         assert!((p - 6.0 / 53.0).abs() < 1e-9, "{p}");
         assert_eq!(q.outs().iter().map(|o| o.1).sum::<u32>(), 5);
+    }
+
+    #[test]
+    fn a_tutor_can_be_held_and_is_never_the_last_look() {
+        let catalog = build_catalog();
+        let mut deck = deck();
+        deck.extend([("Personal Tutor", 2), ("Street Wraith", 3), ("Island", 1)].map(|(n, k)| (n.to_string(), k, "main".to_string())));
+        let hand = ["Street Wraith", "Personal Tutor", "Island", "Lotus Petal", "Lotus Petal", "Thoughtseize"].map(String::from);
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Cast };
+        let lines = q.lines();
+        let held = line(&[("land", "Island"), ("cast", "Street Wraith")]);
+        assert!(lines.contains(&held), "{lines:?}");
+        assert!(lines.iter().all(|l| l.last() != Some(&Step::Cast("Personal Tutor".to_string())) || !l.contains(&Step::Pass)), "{lines:?}");
+        let mut scorer = q.scorer(&[]);
+        let dead_last = line(&[("land", "Island"), ("cast", "Street Wraith"), ("pass", ""), ("cast", "Personal Tutor")]);
+        assert_eq!(scorer.score(&held, 0).p, scorer.score(&dead_last, 0).p);
     }
 
     #[test]

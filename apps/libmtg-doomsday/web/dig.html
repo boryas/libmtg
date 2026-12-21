@@ -188,7 +188,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig8', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig9', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -436,14 +436,16 @@
         const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
         return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn${done(stages?.find((st) => st.step == null && st.turn === k + 1))}</span>` : ''}${chips}${adds}</div>`;
-      }).join('') + '';
+      }).join('') + heldBy(flat(turns)).map((n) => `<div class="turn"><b>Held</b><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div>`).join('');
       const total = D.total - S.hand.length - S.bottom.length;
       $('outs').innerHTML = H.outs.length
         ? `<div class="row outs"><span>Outs</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}<span class="soft">of ${total} cards. Untick to ignore one.</span></div>`
         : `<p class="soft">No single card completes this hand.</p>`;
     }
 
-    const words = (line) => split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => s.do === 'surveil' ? `${esc(H.surveil_land)} at the opponent’s end step` : esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw';
+    /// Tutors in hand that `line` never casts.
+    const heldBy = (line) => [...new Set(H.playable.filter(([n, kind]) => kind === 'tutor' && !line.some((s) => s.do === 'cast' && s.card === n)).map(([n]) => n))];
+    const words = (line) => (split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => s.do === 'surveil' ? `${esc(H.surveil_land)} at the opponent’s end step` : esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw') + heldBy(line).map((n) => ` &nbsp;<span class="soft">then ${esc(shown(n))} once it wins</span>`).join('');
     function drawOthers() {
       const rows = found.slice(0, 6);
       const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '';
@@ -572,7 +574,7 @@
       const d = e.target.closest('button')?.dataset; if (!d) return;
       if (d.x) { const [k, i] = d.x.split(',').map(Number); const [s] = turns[k].splice(i, 1); if (s.do === 'land') { for (const t of turns) { const j = t.findIndex((x) => (x.do === 'crack' || x.do === 'surveil') && x.card === s.card); if (j >= 0) { t.splice(j, 1); break; } } } }
       else if (d.up) { const [k, i] = d.up.split(',').map(Number); const t = turns[k]; [t[i - 1], t[i]] = [t[i], t[i - 1]]; }
-      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle') t.push({ do: 'cast', card }); if (d.kind === 'surveil') t.push({ do: 'surveil', card }); }
+      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle' || d.kind === 'tutor') t.push({ do: 'cast', card }); if (d.kind === 'surveil') t.push({ do: 'surveil', card }); }
       // The end-step crack stays last in its turn.
       turns = turns.map((t) => [...t.filter((x) => x.do !== 'surveil'), ...t.filter((x) => x.do === 'surveil')]);
       edit();
