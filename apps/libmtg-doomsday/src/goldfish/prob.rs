@@ -18,6 +18,9 @@ pub mod dig;
 type Class = u8;
 const BLANK: Class = 0;
 const LOCAL: Class = u8::MAX;
+/// Under [`Prob::outcomes`], the looks among the cards [`LOCAL`] would merge: a line never
+/// casts a look it draws, and where it ends holding one is told apart.
+const LOCAL_LOOK: Class = 0xFD;
 const SEP: u8 = 0xFE;
 const DOOMSDAY: &str = "Doomsday";
 
@@ -135,15 +138,24 @@ pub struct Prob {
     /// The probability of the path from the position being tallied to here.
     weight: f64,
     opening: Vec<ObjId>,
+    /// Cards are told apart by every standard of [`Prob::meets`], not the hit alone, so
+    /// that where a line ends can be judged by each.
+    outcomes: bool,
+    /// Set while [`Prob::completing_by_turn`] walks ahead: the classes, `acquire` and
+    /// result so far.
+    framing: Option<(Vec<Class>, usize, Vec<Class>)>,
+    /// No class is merged with another at a draw: the check on [`Prob::relevant_here`].
+    pub(crate) exhaustive: bool,
+    standard_memo: HashMap<(u64, u8), bool>,
 }
 
 impl Prob {
     pub fn new(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], cutoff: u32) -> Prob {
-        Prob::for_hit(catalog, hand, library, &[], cutoff, dig::Hit::Cast)
+        Prob::for_hit(catalog, hand, library, &[], cutoff, dig::Hit::Cast, false)
     }
 
     /// `library` is the part in random order; `bottom` lies under it.
-    fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], bottom: &[String], cutoff: u32, hit: dig::Hit) -> Prob {
+    fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], bottom: &[String], cutoff: u32, hit: dig::Hit, outcomes: bool) -> Prob {
         let mut state = SimState::new(PlayerState::new("us"), PlayerState::new("opp"));
         for n in hand.iter().chain(library).chain(bottom) {
             if let Some(d) = catalog.get(n) {
@@ -198,6 +210,10 @@ impl Prob {
             tally: None,
             weight: 1.0,
             opening: hand_ids.clone(),
+            outcomes,
+            framing: None,
+            exhaustive: false,
+            standard_memo: HashMap::new(),
         };
         for &id in hand_ids.iter().chain(&lib_ids).chain(&bottom_ids) {
             let c = p.classify(id);
@@ -225,7 +241,7 @@ impl Prob {
         let Some(def) = self.def(id) else { return BLANK };
         let f = Facts::of(&self.state, self.who, def);
         let relevant = recipe::card_role(&self.state, self.who, id) != CardRole::Other || f.any_mana || f.look() || f.petal;
-        let defends = if self.hit == dig::Hit::Protected { recipe::defence_class(self.name(id), def) } else { None };
+        let defends = if self.hit == dig::Hit::Protected || self.outcomes { recipe::defence_class(self.name(id), def) } else { None };
         let wanted = self.wanted.contains(&id);
         if !relevant && defends.is_none() && !wanted {
             return BLANK;
@@ -242,7 +258,7 @@ impl Prob {
         if let Some(i) = self.names.iter().position(|n| *n == key) {
             return i as Class;
         }
-        assert!(self.names.len() < SEP as usize);
+        assert!(self.names.len() < LOCAL_LOOK as usize);
         if !relevant && !wanted {
             self.defence_only.push(self.names.len() as Class);
         }
@@ -717,16 +733,97 @@ impl Prob {
         r
     }
 
-    fn relevant_inner(&mut self, acquire: usize) -> Vec<Class> {
-        // Over every class with a copy anywhere (the result is cached by position, not
-        // by library counts, so a class drawn out on one path must still be judged).
-        let classes: Vec<Class> = (1..self.lib.len()).filter(|&i| !self.lib[i].is_empty() || self.hand.iter().any(|&h| self.class(h) as usize == i) || self.top.iter().any(|&t| self.class(t) as usize == i)).map(|i| i as Class).collect();
-        let classes: Vec<Class> = classes.into_iter().filter(|&c| !self.lib[c as usize].is_empty()).collect();
+    /// The hit, or one standard of [`Prob::meets`].
+    fn reaches(&mut self, standard: Option<u8>) -> bool {
+        match standard {
+            None => self.casts_by_cutoff(),
+            Some(s) => self.meets(s),
+        }
+    }
+
+    /// Whether the position is certain of Doomsday by turn 1 (`standard` 0 and 2) or 2
+    /// (1 and 3), with protection for 2 and 3: the rules of `hand_table::RULES`.
+    pub(super) fn meets(&mut self, standard: u8) -> bool {
+        let (by, protected) = (1 + u32::from(standard % 2), standard >= 2);
+        if by < self.turn {
+            return false;
+        }
+        let key = (hash(&self.det_key()), standard);
+        if let Some(&v) = self.standard_memo.get(&key) {
+            return v;
+        }
+        self.det_checks += 1;
+        let cast = plan::plan_spent(&self.state, self.who, self.spent, by).is_some();
+        let v = cast && (!protected || self.stripped || recipe::deterministic_protected_cast_spent(&self.state, self.who, self.spent, by).is_some());
+        self.standard_memo.insert(key, v);
+        v
+    }
+
+    /// [`Prob::completing_here`] now and again in every position still ahead with nothing
+    /// more drawn: a card that completes alone today (a land beside a tutor and a cycler
+    /// to draw with) may need a partner once the turn has passed or the line has spent
+    /// the cycler, and that partner has to be told apart from a blank if it is drawn first.
+    /// A line's positions ahead are its remaining steps; without one, the later turns.
+    fn completing_by_turn(&mut self, classes: &[Class], acquire: usize, rel: &mut Vec<Class>) {
+        self.completing_here(classes, acquire, rel);
+        if let Some(line) = self.line.clone() {
+            self.framing = Some((classes.to_vec(), acquire, std::mem::take(rel)));
+            self.walk(&line[self.at.min(line.len())..]);
+            *rel = self.framing.take().expect("set above").2;
+        } else if self.turn < self.cutoff {
+            self.as_of_next_turn(|p| p.completing_by_turn(classes, acquire, rel));
+        }
+    }
+
+    /// [`Prob::completing`] for the hit and, under [`Prob::outcomes`], each standard.
+    fn completing_here(&mut self, classes: &[Class], acquire: usize, rel: &mut Vec<Class>) {
+        let standards = if self.outcomes { 4 } else { 0 };
+        for standard in std::iter::once(None).chain((0..standards).map(Some)) {
+            for c in self.completing(classes, acquire, standard) {
+                if !rel.contains(&c) {
+                    rel.push(c);
+                }
+            }
+        }
+    }
+
+    /// A position of [`Prob::walk`], for [`Prob::completing_by_turn`].
+    fn frame(&mut self) {
+        if let Some((classes, acquire, mut rel)) = self.framing.take() {
+            // The walk moves `turn` alone.
+            let now = std::mem::replace(&mut self.state.current_turn, self.turn as u8);
+            self.completing_here(&classes, acquire, &mut rel);
+            self.state.current_turn = now;
+            self.framing = Some((classes, acquire, rel));
+        }
+    }
+
+    /// Run `f` with the turn passed and nothing drawn for it.
+    fn as_of_next_turn<R>(&mut self, f: impl FnOnce(&mut Prob) -> R) -> R {
+        let tapped: Vec<ObjId> = self.state.permanents_of(self.who).filter(|p| p.bf().is_some_and(|b| b.tapped)).map(|p| p.id).collect();
+        for &id in &tapped {
+            self.state.set_tapped(id, false);
+        }
+        let (spent, looked) = (std::mem::take(&mut self.spent), std::mem::take(&mut self.looked));
+        self.turn += 1;
+        self.state.current_turn = self.turn as u8;
+        let r = f(self);
+        self.turn -= 1;
+        self.state.current_turn = self.turn as u8;
+        (self.spent, self.looked) = (spent, looked);
+        for &id in &tapped {
+            self.state.set_tapped(id, true);
+        }
+        r
+    }
+
+    /// Classes in a one-, two- or three-card completion of `standard` (`None`: the hit).
+    fn completing(&mut self, classes: &[Class], acquire: usize, standard: Option<u8>) -> Vec<Class> {
         let acquire = acquire + self.acquirable();
         let mut rel: Vec<Class> = Vec::new();
-        for &c in &classes {
+        for &c in classes {
             let id = self.draw_class(c);
-            let hit = self.casts_by_cutoff();
+            let hit = self.reaches(standard);
             self.undraw(id);
             if hit {
                 rel.push(c);
@@ -742,7 +839,7 @@ impl Prob {
                     }
                     let x = self.draw_class(a);
                     let y = self.draw_class(b);
-                    let hit = self.casts_by_cutoff();
+                    let hit = self.reaches(standard);
                     self.undraw(y);
                     self.undraw(x);
                     if hit {
@@ -752,7 +849,8 @@ impl Prob {
                 }
             }
         }
-        if acquire >= 3 {
+        // Three-card completions are searched for the hit alone.
+        if acquire >= 3 && standard.is_none() {
             let mana: Vec<Class> = rest.iter().copied().filter(|&c| {
                 let f = self.cf(c);
                 f.any_mana || f.petal || self.names[c as usize] == DOOMSDAY || self.hit == dig::Hit::Protected || recipe::is_black_ritual(self.lib[c as usize].first().and_then(|&id| self.def(id)).expect("def"))
@@ -767,7 +865,7 @@ impl Prob {
                         let x = self.draw_class(a);
                         let y = self.draw_class(b);
                         let z = self.draw_class(c);
-                        let hit = self.casts_by_cutoff();
+                        let hit = self.reaches(standard);
                         self.undraw(z);
                         self.undraw(y);
                         self.undraw(x);
@@ -783,6 +881,16 @@ impl Prob {
                 rel.push(c);
             }
         }
+        rel
+    }
+
+    fn relevant_inner(&mut self, acquire: usize) -> Vec<Class> {
+        // Over every class with a copy anywhere (the result is cached by position, not
+        // by library counts, so a class drawn out on one path must still be judged).
+        let classes: Vec<Class> = (1..self.lib.len()).filter(|&i| !self.lib[i].is_empty() || self.hand.iter().any(|&h| self.class(h) as usize == i) || self.top.iter().any(|&t| self.class(t) as usize == i)).map(|i| i as Class).collect();
+        let classes: Vec<Class> = classes.into_iter().filter(|&c| !self.lib[c as usize].is_empty()).collect();
+        let mut rel = Vec::new();
+        self.completing_by_turn(&classes, acquire, &mut rel);
         // Mana a look still in hand could be paid with: Petals, and lands while a drop
         // remains this turn or a later turn is still to come.
         let look_in_hand = self.looks.iter().any(|id| self.hand.contains(id) && !self.facts(*id).free_cycle);
@@ -800,13 +908,17 @@ impl Prob {
     }
 
     fn groups(&mut self, acquire: usize) -> Vec<(Class, usize)> {
-        let noprune = std::env::var_os("PROB_NOPRUNE").is_some();
+        let noprune = self.exhaustive || std::env::var_os("PROB_NOPRUNE").is_some();
         let rel = if noprune {
             (0..self.lib.len()).map(|i| i as Class).collect()
         } else {
             // Keyed with the library counts: the pair and triple tests need the copies.
             let mut k = self.key();
             k.extend([SEP, acquire as u8]);
+            // What matters depends on the steps still to come (see `completing_by_turn`).
+            if let Some(line) = &self.line {
+                k.extend(format!("{:?}", &line[self.at.min(line.len())..]).bytes());
+            }
             let k = hash(&k);
             match self.rel_memo.get(&k) {
                 Some(r) => r.clone(),
@@ -818,13 +930,15 @@ impl Prob {
             }
         };
         let mut out: Vec<(Class, usize)> = Vec::new();
-        let mut local = 0usize;
+        let (mut local, mut looks) = (0usize, 0usize);
         for (i, v) in self.lib.iter().enumerate() {
             if v.is_empty() {
                 continue;
             }
             if rel.contains(&(i as Class)) {
                 out.push((i as Class, v.len()));
+            } else if self.outcomes && self.facts[i].look() {
+                looks += v.len();
             } else {
                 local += v.len();
             }
@@ -832,15 +946,19 @@ impl Prob {
         if local > 0 {
             out.push((LOCAL, local));
         }
+        if looks > 0 {
+            out.push((LOCAL_LOOK, looks));
+        }
         out
     }
 
     fn pop_group(&mut self, g: Class, rel: &[(Class, usize)]) -> ObjId {
-        if g != LOCAL {
+        if g != LOCAL && g != LOCAL_LOOK {
             return self.pop_class(g);
         }
         let class = (0..self.lib.len())
             .filter(|&i| !self.lib[i].is_empty() && !rel.iter().any(|&(r, _)| r as usize == i))
+            .filter(|&i| !self.outcomes || self.facts[i].look() == (g == LOCAL_LOOK))
             .max_by_key(|&i| self.lib[i].len())
             .expect("a merged class remains");
         self.lib[class].pop().unwrap()

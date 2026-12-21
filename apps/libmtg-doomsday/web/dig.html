@@ -52,8 +52,13 @@
     .branch { flex-basis: 100%; margin-left: 4.6rem; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; font-size: 0.92em; }
     .branch b { width: auto; color: #9fd3a0; }
     .branch.miss { border-left-color: var(--rule); color: var(--soft); }
-    .branch details { display: inline; }
+    .branch summary { color: var(--ink); }
     .branch table { margin: 0.3rem 0; }
+    .branch td, .branch th { vertical-align: top; }
+    .tag { white-space: nowrap; color: #9fd3a0; }
+    .tag.miss { color: var(--soft); }
+    table.by { max-width: 30rem; margin-top: 0.8rem; }
+    table.by tr.asked td { font-weight: 600; color: var(--ink); }
     @media (max-width: 600px) { .branch { margin-left: 0.4rem; } }
     .step button { border: 0; background: none; padding: 0 0.4rem; color: var(--soft); }
     .step button:hover { color: var(--ink); }
@@ -134,7 +139,7 @@
 
       <div class="panel" id="lineedit" hidden>
         <h2>Your line</h2>
-        <p class="soft" style="margin:0 0 0.4rem">What you do each turn until Doomsday is certain. A green row is a point where it becomes certain: the line stops there and finishes as shown.</p>
+        <p class="soft" style="margin:0 0 0.4rem" id="linenote">What you do each turn until Doomsday is certain. The line stops there, and each continuation is one way it ends.</p>
         <div id="turns"></div>
         <div id="outs" style="border-top:1px solid var(--rule); padding-top:0.6rem"></div>
       </div>
@@ -194,7 +199,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig12', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig19', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -207,9 +212,8 @@
     let edited = false;
     let ignore = new Set();
     let now = null;    // the shown line's score: { p, at_least } or { busy }
-    let needed = null;
     let why = null;    // the shown line's breakdown
-    let looks = null;  // the shown line's looks when each misses, or false if it has a tutor
+    const opened = new Set();  // continuation groups the user has expanded
     let found = [];    // scored lines, best first
     let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
@@ -233,7 +237,7 @@
     async function loadHand() {
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
-      H = null; now = null; needed = null; why = null; looks = null; found = []; edited = false; turns = [[], []];
+      H = null; now = null; why = null; opened.clear(); found = []; edited = false; turns = [[], []];
       S.bottom = (S.bottom || []).slice(0, Math.max(0, 7 - S.hand.length));
       save(); drawHand();
       if (!D) return;
@@ -289,25 +293,17 @@
       const key = JSON.stringify([turns, [...ignore]]);
       const same = () => mine === round && key === JSON.stringify([turns, [...ignore]]);
       const line = flat(turns);
-      now = known || { busy: true }; needed = null; why = null; looks = null; draw();
+      now = known || { busy: true }; why = null; draw();
       const bad = await quick.ask('dig_check_web', ask({ line }));
       if (!same()) return;
       now = { ...now, bad: Array.isArray(bad) ? bad : [] }; draw();
-      const seen = await quick.ask('dig_looks_web', ask({ line }));
-      if (!same()) return;
-      looks = Array.isArray(seen) ? { list: seen, line } : false; draw();
       if (!known) {
         const r = await scorer.ask('dig_score_web', ask({ line }));
         if (!same()) return;
         now = r.error ? { error: r.error } : { ...r, bad: now.bad }; draw();
       }
       if (now.p == null) return;
-      if (sizes().length) {
-        const n = await scorer.ask('dig_needed_web', ask({ line, target: mull(), p: now.p }));
-        if (!same()) return;
-        if (!n.error) { needed = n; draw(); }
-      }
-      const e = await scorer.ask('dig_explain_web', ask({ line }));
+      const e = await scorer.ask('dig_explain_web', ask({ line, budget: 1000000 }));
       if (same() && !e.error) { why = { ...e, line }; draw(); }
     }
     function edit() { edited = true; rescore(round); }
@@ -338,7 +334,6 @@
       const goal = `Doomsday by turn ${S.turn}${S.protect ? ' with protection' : ''}`;
       const ladder = sizes();
       const m = ladder.length ? mull() : null;
-      const steps = ladder.map((s) => `${s}: ${pct(D.odds[rule()][s])}`).join(' · ');
       if (H.guaranteed) {
         $('result').innerHTML = `<p class="call keep">Keep. ${goal} is guaranteed.</p><p class="soft" style="margin-top:0.4rem">${H.guaranteed.split('\n').map(esc).join('<br>')}</p>` + (m == null ? '' : `<p class="soft" style="margin-top:0.5rem">A mulligan gets there ${pct(m)} of the time.</p>`);
         return;
@@ -353,68 +348,42 @@
         else if (gap > 0) { call = `Keep and dig, by ${(100 * gap).toFixed(0)} points`; cls = 'keep'; }
         else { call = `Mulligan, by ${(-100 * gap).toFixed(0)} points`; cls = 'mull'; }
       } else if (p != null) call = 'No mulligan left to compare with';
-      const even = needed && m != null && p > 0 ? `Worth about ${needed.worth == null ? 'more than 30' : needed.worth} ${needed.worth === 1 ? 'out' : 'outs'}; ` + (needed.needed == null ? 'no number of outs matches the mulligan.' : `matching the mulligan takes ${needed.needed}.`) : '';
-      const none = ladder.map((s) => `<span title="A fresh seven holds a sure ${s}-card hand ${pct(D.odds[rule()][s])} of the time">${(1 - D.odds[rule()][s]).toFixed(3)}</span>`);
-      const mullCalc = m == null ? '' : `<div class="calc">1 − ${ladder.map((s) => `P(no sure ${s})`).join(' × ')}<br>= 1 − ${none.join(' × ')} = <b>${pct(m)}</b></div>`;
       $('result').innerHTML = `<p class="call ${cls}">${call}</p>
         <div class="verdict">
-          <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div>${p == null ? '' : digCalc(p)}</div>
-          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">Sure hand at ${steps}</div>${mullCalc}</div>
+          <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div></div>
+          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">to a hand that is sure of it</div></div>
         </div>
-        ${even ? `<p class="soft">${even}</p>` : ''}
+        ${p != null ? outcomes() : ''}
         ${now?.error ? `<p class="err">${esc(now.error)}</p>` : ''}
         ${now?.busy ? `<p class="soft">Scoring… this can take a minute.</p>` : ''}
         ${S.protect && H.secured ? `<p class="soft">Protection held throughout: ${H.secured.map(esc).join(' and ')}.</p>` : ''}
         ${S.protect && !H.secured ? `<p class="soft">No sure protection in hand, so a hit has to find some too.</p>` : ''}
-        ${p != null ? evidence() : ''}`;
+`;
       drawLine(); drawOthers();
     }
 
-    const outsOf = (l) => l.outs.reduce((t, [, k]) => t + k, 0);
-    const missOf = (l) => { let m = 1; for (let i = 0; i < l.seen; i++) m *= Math.max(0, l.unseen - outsOf(l) - i) / (l.unseen - i); return m; };
-    const lookName = (l, line) => {
-      const card = l.step == null ? '' : shown(line[l.step].card);
-      if (l.what === 'draw') return `turn-${l.turn} draw`;
-      if (l.what === 'surveil') return 'surveil card';
-      if (l.what === 'shuffle') return `${card} shuffle + draw`;
-      return l.seen === 1 ? `${card}’s card` : `${card}’s ${l.seen}`;
+    const STANDARDS = [[2, 'Turn 1, protected'], [0, 'Turn 1'], [3, 'Turn 2, protected'], [1, 'Turn 2']];
+    const fresh = () => why && JSON.stringify(why.line) === JSON.stringify(flat(turns));
+    /// What a continuation comes to: the strongest standards it is certain of.
+    const outcome = (c) => {
+      const [r, name] = STANDARDS.find(([r]) => c.meets[r]) || [];
+      if (r == null) return '<span class="tag miss">miss</span>';
+      return `<span class="tag">${name}${r === 0 && c.meets[3] ? ', or turn 2 protected' : ''}</span>`;
     };
-
-    /// The one-card-out formula for the shown line, beside its exact number `p`.
-    function digCalc(p) {
-      if (!looks || JSON.stringify(looks.line) !== JSON.stringify(flat(turns))) return '';
-      const list = looks.list.filter((l) => outsOf(l));
-      if (!list.length) return `<div class="calc">No single card completes this hand in time. The number is all hits of two or more cards.</div>`;
-      const est = 1 - list.reduce((t, l) => t * missOf(l), 1);
-      const frac = (l) => Array.from({ length: l.seen }, (_, i) => `${l.unseen - outsOf(l) - i}/${l.unseen - i}`).join(' × ');
-      const term = (l) => `<span title="${outsOf(l)} outs in ${l.unseen} unseen cards: ${frac(l)}">${missOf(l).toFixed(3)}</span>`;
-      const first = list[0];
-      const same = list.every((l) => outsOf(l) === outsOf(first));
-      const exact = Math.abs(est - p) < 0.0005 ? '' : ` · exact <b>${pct(p)}</b> <span title="The exact count also has hits that take two cards, and the best choice at every look.">with two-card hits</span>`;
-      return `<div class="calc">Outs: ${first.outs.length > 4 ? `<span title="${first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}">${outsOf(first)} cards of ${first.outs.length} kinds</span>` : first.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ')}${same ? '' : ' <span title="Some stop working once mana or a turn is spent. See Breakdown.">at first</span>'}<br>1 − ${list.map((l) => `P(${esc(lookName(l, looks.line))} ${l.seen === 1 ? 'misses' : 'miss'})`).join(' × ')}<br>= 1 − ${list.map(term).join(' × ')} = <b>${pct(est)}</b>${exact}</div>`;
-    }
-
-    /// How the shown line's number adds up, from its breakdown.
-    function evidence() {
-      const open = S.why === false ? '' : 'open';
-      if (!why) return `<details class="why" ${open}><summary>Breakdown</summary><p>Working it out…</p></details>`;
-      const turnOf = (i) => 1 + why.line.slice(0, i).filter((s) => s.do === 'pass').length;
-      let sum = 0;
-      const rows = why.stages.map((s) => {
-        sum += s.p;
-        const what = s.step == null ? (s.turn === 1 && !S.draw ? 'The opening hand' : `Turn ${s.turn}: the draw for the turn`) : `Turn ${s.turn}: ${label(why.line[s.step])}`;
-        return `<tr><td>${esc(what)}</td><td class="p">${share(s.p)}</td><td class="p">${pct(sum)}</td></tr>`;
+    /// The line's odds by each standard, summed over its continuations, beside the mulligan's.
+    function outcomes() {
+      if (!fresh()) return '<p class="soft">Working out every way the line ends…</p>';
+      const ladder = sizes();
+      const asked = rule();
+      const implied = (r) => r === asked || (r === 1) || (r === 0 && asked === 2) || (r === 3 && asked === 2);
+      const rows = STANDARDS.map(([r, name]) => {
+        const line = why.continuations.filter((c) => c.meets[r]).reduce((t, c) => t + c.p, 0);
+        const shown = why.coarse && !implied(r) ? '–' : (why.coarse && r !== asked ? '≥ ' : '') + share(line);
+        const mulligan = ladder.length ? pct(1 - ladder.reduce((t, k) => t * (1 - D.odds[r][k]), 1)) : '–';
+        return `<tr class="${r === asked ? 'asked' : ''}"><td>${name}</td><td class="p">${shown}</td><td class="p">${mulligan}</td></tr>`;
       }).join('');
-      const cards = why.found.map(([names, p]) => `<tr><td>${names.length ? names.map((n) => esc(shown(n))).join(' and ') : 'Two or more other cards together'}</td><td class="p">${share(p)}</td></tr>`).join('');
-      const steps = [...new Set(why.choices.map(([i]) => i))];
-      const chose = steps.map((i) => `<li>${esc(label(why.line[i]))}, turn ${turnOf(i)}: ${why.choices.filter(([j]) => j === i).map(([, what, p]) => `${esc(what)} in ${pct(p)} of games`).join(', ')}.</li>`).join('');
-      const each = looks && looks.line === why.line ? looks.list.map((l) => `<tr><td>${esc(lookName(l, looks.line))}</td><td>${l.outs.length ? l.outs.map(([n, k]) => `${k} ${esc(shown(n))}`).join(', ') : 'none'}</td><td class="p">${outsOf(l)} of ${l.unseen}</td><td class="p">${missOf(l).toFixed(3)}</td></tr>`).join('') : '';
-      return `<details class="why" ${open}><summary>Breakdown</summary>
-        ${each ? `<div class="scroll"><table><tr><th>Look</th><th style="text-align:left">Outs that still work</th><th>Outs</th><th>P(miss)</th></tr>${each}</table></div>` : ''}
-        <div class="scroll"><table><tr><th>Hand completed by (exact)</th><th>Chance</th><th>So far</th></tr>${rows}<tr><td>Never, by turn ${S.turn}</td><td class="p">${pct(1 - why.p)}</td><td></td></tr></table></div>
-        ${cards ? `<div class="scroll"><table><tr><th>Cards that did it</th><th>Chance</th></tr>${cards}</table></div>` : ''}
-        ${chose ? `<p>Open choices, each made for the best odds:</p><ul>${chose}</ul>` : ''}
-      </details>`;
+      return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
+        ${why.coarse ? '<p class="soft">This line has too many branches to sort its misses by the other standards.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
 
     function drawLine() {
@@ -425,14 +394,17 @@
       const uniq = spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i);
       const cracked = flat(turns).filter((s) => s.do === 'crack' || s.do === 'surveil').map((s) => s.card);
       let at = 0;
-      const stages = why && JSON.stringify(why.line) === JSON.stringify(flat(turns)) ? why.stages : null;
-      const done = (st) => {
-        if (!st) return '';
-        const [[top], ...rest] = st.finishes;
-        const more = rest.length ? ` <details><summary>${rest.length} more</summary><table>${st.finishes.map(([f, p]) => `<tr><td class="p">${share(p)}</td><td>${finishText(f)}</td></tr>`).join('')}</table></details>` : '';
-        const on = st.found.map(([names, p]) => `${names.length ? names.map((n) => esc(shown(n))).join(' + ') : 'two other cards'}${st.found.length > 1 ? ' ' + share(p) : ''}`).join(' · ');
-        return `<div class="branch"><b>${share(st.p)}</b> certain here. Hits: ${on}${top.length ? `<br>${rest.length ? 'Then, most often: ' : 'Then: '}${finishText(top)}` : ''}${more}</div>`;
+      const stages = fresh() ? why.stages : null;
+      const group = (key, list, head, cls = '') => {
+        const total = list.reduce((t, c) => t + c.p, 0);
+        const what = (c) => c.used.length ? c.used.map((n) => esc(shown(n))).join(' + ') : c.hit ? 'already in hand' : c.holding ? 'a cantrip or cycler, which the line does not cast' : 'nothing that helps';
+        const top = list.slice(0, 12), rest = list.slice(12);
+        const rows = top.map((c) => `<tr><td class="p">${share(c.p)}</td><td>${what(c)}</td><td>${finishText(c.finish)}</td><td>${outcome(c)}</td></tr>`).join('')
+          + (rest.length ? `<tr><td class="p">${share(rest.reduce((t, c) => t + c.p, 0))}</td><td colspan="3" class="soft">${rest.length} rarer continuations</td></tr>` : '');
+        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><b>${share(total)}</b> ${head} · ${list.length} ${list.length === 1 ? 'continuation' : 'continuations'}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">Finds</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${rows}</table></div></details>`;
       };
+      const done = (st) => st ? group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'certain here') : '';
+      const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`, 'miss') : '';
       $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
         if (k === 1 && t.length) at++;
         const chips = t.map((s, i) => {
@@ -447,14 +419,9 @@
         for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
         const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
-        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn</span>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : ''}${chips}${adds}${stages && k === S.turn - 1 ? `<div class="branch miss">${share(1 - why.p)} no Doomsday by turn ${S.turn}</div>` : ''}</div>`;
+        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn</span>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : ''}${chips}${adds}${k === S.turn - 1 ? short() : ''}</div>`;
       }).join('') + heldBy(flat(turns)).map((n) => `<div class="turn"><b>Held</b><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div>`).join('');
-      const total = D.total - S.hand.length - S.bottom.length;
-      // The cards that complete this line somewhere; until that is known, the hand with any one card added.
-      const hits = stages ? [...why.hits, ...H.outs.filter(([n]) => ignore.has(n) && !why.hits.some(([m]) => m === n))] : H.outs;
-      $('outs').innerHTML = hits.length
-        ? `<div class="row outs"><span>${stages ? 'Hits in this line' : 'Outs'}</span>${hits.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}<span class="soft">of ${total} cards. Untick to ignore one.</span></div>`
-        : `<p class="soft">No single card completes this ${stages ? 'line' : 'hand'}.</p>`;
+      $('outs').innerHTML = '';
     }
 
     /// A finish by turn: "T1 Personal Tutor · T2 Marsh Flats (crack), 2 Lotus Petal, Doomsday".
@@ -594,7 +561,7 @@
     $('deal').onclick = deal;
     $('view').onclick = (e) => { const v = e.target.dataset.v; if (!v) return; for (const b of $('view').children) b.classList.toggle('on', b === e.target); $('tool').hidden = v !== 'tool'; $('how').hidden = v !== 'how'; if (v === 'how') drawHow(); };
     $('missing').onchange = () => { drawGoal(); deal(); };
-    $('result').addEventListener('toggle', (e) => { if (e.target.classList.contains('why')) { S.why = e.target.open; save(); } }, true);
+    $('turns').addEventListener('toggle', (e) => { const k = e.target.dataset?.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
     $('clear').onclick = () => { S.hand = []; S.bottom = []; ignore.clear(); loadHand(); };
     $('bottom').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; S.bottom = S.bottom.filter((_, i) => i !== +b.dataset.b); ignore.clear(); loadHand(); };

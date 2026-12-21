@@ -479,7 +479,7 @@ mod dig_web {
     pub fn dig_explain_web(ask: &str) -> String {
         answer(ask, |ask| with_question(ask, |q| {
             let singles: Vec<String> = q.outs().into_iter().map(|(n, _)| n).filter(|n| !ask.ignore.contains(n)).collect();
-            json!(q.scorer(&ask.ignore).explain(&ask.line, &singles))
+            json!(q.scorer(&ask.ignore).explain(&ask.line, &singles, ask.budget))
         }))
     }
 

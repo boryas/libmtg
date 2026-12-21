@@ -53,8 +53,8 @@ fn main() {
         if let Some((_, _, l)) = scored.first() {
             let t = std::time::Instant::now();
             let singles: Vec<String> = q.outs().into_iter().map(|(n, _)| n).collect();
-            let e = q.scorer(&[]).explain(l, &singles);
-            println!("  explained in {:.2}s: {e:?}", t.elapsed().as_secs_f64());
+            let e = q.scorer(&[]).explain(l, &singles, std::env::var("DIG_BUDGET").ok().and_then(|n| n.parse().ok()).unwrap_or(0));
+            println!("  explained in {:.2}s (coarse: {}): {e:?}", t.elapsed().as_secs_f64(), e.coarse);
             let t = std::time::Instant::now();
             println!("  outs needed to match {mull:.3}: {:?} ({:.2}s)", outs_needed(&q, l, [mull], 24)[0], t.elapsed().as_secs_f64());
         }
