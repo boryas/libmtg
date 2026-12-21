@@ -44,9 +44,9 @@
     .keep { color: var(--keep); } .mull { color: var(--mull); }
     .bar { height: 8px; background: var(--well); border-radius: 4px; overflow: hidden; margin: 0.3rem 0; }
     .bar i { display: block; height: 100%; }
-    .turn { display: grid; grid-template-columns: 4.2rem minmax(0, 1fr); gap: 0.4rem; padding: 0.5rem 0; border-top: 1px solid var(--rule); }
-    .turn > b { padding-top: 0.2rem; }
-    .rows { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; min-width: 0; }
+    .turnhead { font-weight: 600; margin-top: 0.3rem; }
+    .rows { display: flex; flex-direction: column; gap: 0.45rem; align-items: flex-start; min-width: 0; }
+    .branch > .rows { padding: 0.4rem 0 0.1rem; }
     .rows > * { max-width: 100%; }
     .row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
     .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.6rem; }
@@ -59,9 +59,18 @@
     .more summary { cursor: pointer; }
     .more[open] { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
     .step.bad { background: #5a3226; }
-    .branch { align-self: stretch; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; font-size: 0.92em; }
-    .branch b { width: auto; color: #9fd3a0; }
-    .branch.miss { border-left-color: var(--rule); color: var(--soft); }
+    .branch { align-self: stretch; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; }
+    .branch > summary { cursor: pointer; }
+    .branch > summary { list-style: none; }
+    .branch > summary::-webkit-details-marker { display: none; }
+    .branch > summary::after { content: ' ▸'; color: var(--soft); }
+    .branch[open] > summary::after { content: ' ▾'; }
+    .mark { display: inline-block; width: 1.1rem; color: #9fd3a0; }
+    .branch.go > summary .mark, .branch.miss > summary .mark { color: var(--mull); }
+    .branch > summary b { color: #9fd3a0; }
+    .branch table { font-size: 0.92em; }
+    .branch.go, .branch.miss { border-left-color: #3a5a8a; }
+    .branch.go > summary b, .branch.miss > summary b { color: var(--mull); }
     .branch summary { color: var(--ink); }
     .branch table { margin: 0.3rem 0; }
     .branch td, .branch th { vertical-align: top; }
@@ -144,7 +153,7 @@
 
       <div class="panel" id="lineedit" hidden>
         <h2>Your line</h2>
-        <p class="soft" style="margin:0 0 0.4rem" id="linenote">What you do each turn until Doomsday is certain. The line stops there, and each continuation is one way it ends. Beside each play is what else you could do there, with the best odds that follow; pick one to change the line.</p>
+        <p class="soft" style="margin:0 0 0.4rem" id="linenote">Each draw branches. Hits finish as shown; where the goal is still unmet, pick another play to compare lines.</p>
         <div id="turns"></div>
         <p class="soft" id="linestatus" style="margin:0.5rem 0 0"></p>
       </div>
@@ -202,7 +211,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig20', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig22', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -216,7 +225,8 @@
     let ignore = new Set();
     let now = null;    // the shown line's score: { p, at_least } or { busy }
     let why = null;    // the shown line's breakdown
-    const opened = new Set();  // continuation groups the user has expanded
+    const opened = new Set();  // continuation groups the user has toggled from their default (hits closed, the end open)
+    const closed = new Set();  // "not yet" branches the user has collapsed
     let found = [];    // scored lines, best first
     let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
@@ -240,7 +250,7 @@
     async function loadHand() {
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
-      H = null; now = null; why = null; opened.clear(); found = []; edited = false; turns = [[], []];
+      H = null; now = null; why = null; opened.clear(); closed.clear(); found = []; edited = false; turns = [[], []];
       S.bottom = (S.bottom || []).slice(0, Math.max(0, 7 - S.hand.length));
       save(); drawHand();
       if (!D) return;
@@ -388,7 +398,8 @@
         ${why.coarse ? '<p class="soft">This line has too many branches to sort its misses by the other standards.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
 
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const stepKey = (x) => Array.isArray(x) ? x.map(stepKey).join('|') : `${x.do}:${x.card || ''}`;
+    const same = (a, b) => stepKey(a) === stepKey(b);
     const norm = (l) => flat(split(l));
     /// The scored next moves after `prefix`, each with the best line that makes it.
     function options(prefix) {
@@ -439,26 +450,45 @@
         const top = list.slice(0, 12), rest = list.slice(12);
         const rows = top.map((c) => `<tr><td class="p">${share(c.p)}</td><td>${what(c)}</td><td>${finishText(c.finish)}</td><td>${outcome(c)}</td></tr>`).join('')
           + (rest.length ? `<tr><td class="p">${share(rest.reduce((t, c) => t + c.p, 0))}</td><td colspan="3" class="soft">${rest.length} rarer continuations</td></tr>` : '');
-        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><b>${share(total)}</b> ${head} · ${list.length} ${list.length === 1 ? 'continuation' : 'continuations'}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">Finds</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${rows}</table></div></details>`;
+        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) === !cls ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head} · ${list.length} ${list.length === 1 ? 'continuation' : 'continuations'}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left" title="The cards drawn anywhere on the line so far that this ending uses">Drew so far</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${rows}</table></div></details>`;
       };
-      const done = (st) => st ? group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'certain here') : '';
+      const done = (st) => group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'Doomsday certain');
       const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`, 'miss') : '';
       const passAt = line.findIndex((s) => s.do === 'pass');
-      $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
+      // The line in order: plain rows, and a fork wherever some draws make Doomsday certain.
+      const items = [];
+      const fork = (st) => { if (st) items.push({ fork: st }); };
+      turns.slice(0, S.turn).forEach((t, k) => {
         const from = k ? passAt + 1 : 0;
-        const rows = t.map((s, i) => {
+        items.push({ html: `<div class="turnhead">Turn ${k + 1}</div>` });
+        if (k || S.draw) { items.push({ html: `<div class="row"><span class="step draw">Draw for the turn</span></div>`, play: true }); fork(stages?.find((st) => st.step == null && st.turn === k + 1)); }
+        t.forEach((s, i) => {
           const idx = from + i;
           const why = bad[idx];
-          const here = stages?.find((st) => st.step === idx);
           const idle = stages && s.do === 'cast' && !why && !stages.some((st) => st.step == null ? st.turn > k + 1 : st.step >= idx);
           const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
-          return `<div class="row"><span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}</span>${alts(idx, 'or ')}</div>${done(here)}`;
-        }).join('');
-        const draws = k || S.draw ? `<div class="row"><span class="step draw">Draw for the turn</span></div>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : '';
+          items.push({ html: `<div class="row"><span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}</span>${alts(idx, 'or ')}</div>`, play: true });
+          fork(stages?.find((st) => st.step === idx));
+        });
         // The turn's last row: the pass and what could be done before it, or the line's end and how it could go on.
-        const last = !k && passAt >= 0 ? `<div class="row"><span class="step draw">Pass the turn</span>${alts(passAt, 'or first ')}</div>` : (k === 1) === (passAt >= 0) ? `<div class="row">${alts(line.length, 'or go on with ')}</div>` : '';
-        return `<div class="turn"><b>Turn ${k + 1}</b><div class="rows">${draws}${rows}${last}${k === S.turn - 1 ? short() : ''}</div></div>`;
-      }).join('') + heldBy(line).map((n) => `<div class="turn"><b>Held</b><div class="rows"><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div></div>`).join('');
+        if (!k && passAt >= 0) items.push({ html: `<div class="row"><span class="step draw">Pass the turn</span>${alts(passAt, 'or first ')}</div>` });
+        else if ((k === 1) === (passAt >= 0)) items.push({ html: `<div class="row">${alts(line.length, 'or go on with ')}</div>` });
+      });
+      let unmet = 1;
+      const tree = (from) => {
+        let html = '';
+        for (let i = from; i < items.length; i++) {
+          const st = items[i].fork;
+          if (!st) { html += items[i].html; continue; }
+          unmet -= st.p;
+          const key = `go-${st.turn}-${st.step}`;
+          // The last fork's other side is the line's end, shown beside it.
+          if (!items.slice(i + 1).some((x) => x.play || x.fork)) { html += done(st); continue; }
+          return html + done(st) + `<details class="branch go" data-key="${key}" ${closed.has(key) ? '' : 'open'}><summary><span class="mark">→</span> <b>${share(unmet)}</b> not yet, so the line goes on</summary><div class="rows">${tree(i + 1)}</div></details>`;
+        }
+        return html + short();
+      };
+      $('turns').innerHTML = `<div class="rows">${tree(0)}</div>`;
       const best = found[0] && !same(norm(found[0].line), line) ? `<button id="best">Back to the best line, ${pct(found[0].p)}</button> ` : '';
       $('linestatus').innerHTML = best + (left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '');
     }
@@ -590,7 +620,7 @@
     $('deal').onclick = deal;
     $('view').onclick = (e) => { const v = e.target.dataset.v; if (!v) return; for (const b of $('view').children) b.classList.toggle('on', b === e.target); $('tool').hidden = v !== 'tool'; $('how').hidden = v !== 'how'; if (v === 'how') drawHow(); };
     $('missing').onchange = () => { drawGoal(); deal(); };
-    $('turns').addEventListener('toggle', (e) => { const k = e.target.dataset?.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
+    $('turns').addEventListener('toggle', (e) => { const k = e.target.dataset?.key; if (!k) return; const [set, on] = k.startsWith('go-') ? [closed, !e.target.open] : [opened, e.target.open === !e.target.classList.contains('miss')]; on ? set.add(k) : set.delete(k); }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
     $('clear').onclick = () => { S.hand = []; S.bottom = []; ignore.clear(); loadHand(); };
     $('bottom').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; S.bottom = S.bottom.filter((_, i) => i !== +b.dataset.b); ignore.clear(); loadHand(); };
