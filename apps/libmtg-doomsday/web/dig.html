@@ -44,12 +44,22 @@
     .keep { color: var(--keep); } .mull { color: var(--mull); }
     .bar { height: 8px; background: var(--well); border-radius: 4px; overflow: hidden; margin: 0.3rem 0; }
     .bar i { display: block; height: 100%; }
-    .turn { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; padding: 0.5rem 0; border-top: 1px solid var(--rule); }
-    .turn b { width: 4.2rem; }
-    .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.2rem 0.2rem 0.6rem; }
-    .step.draw { background: none; border: 1px dashed #3a5a8a; color: var(--soft); padding-right: 0.6rem; }
+    .turn { display: grid; grid-template-columns: 4.2rem minmax(0, 1fr); gap: 0.4rem; padding: 0.5rem 0; border-top: 1px solid var(--rule); }
+    .turn > b { padding-top: 0.2rem; }
+    .rows { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-start; min-width: 0; }
+    .rows > * { max-width: 100%; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+    .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.6rem; }
+    .step.draw { background: none; border: 1px dashed #3a5a8a; color: var(--soft); }
+    .alts { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; color: var(--soft); font-size: 0.82rem; }
+    .alt { font-size: 0.82rem; padding: 0.1rem 0.45rem; background: none; border: 1px solid var(--rule); color: var(--soft); }
+    .alt:hover { color: var(--ink); border-color: #3a5a8a; }
+    .alt b { color: var(--ink); font-weight: 600; }
+    .more { display: inline-block; }
+    .more summary { cursor: pointer; }
+    .more[open] { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
     .step.bad { background: #5a3226; }
-    .branch { flex-basis: 100%; margin-left: 4.6rem; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; font-size: 0.92em; }
+    .branch { align-self: stretch; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; font-size: 0.92em; }
     .branch b { width: auto; color: #9fd3a0; }
     .branch.miss { border-left-color: var(--rule); color: var(--soft); }
     .branch summary { color: var(--ink); }
@@ -60,10 +70,6 @@
     table.by { max-width: 30rem; margin-top: 0.8rem; }
     table.by tr.asked td { font-weight: 600; color: var(--ink); }
     @media (max-width: 600px) { .branch { margin-left: 0.4rem; } }
-    .step button { border: 0; background: none; padding: 0 0.4rem; color: var(--soft); }
-    .step button:hover { color: var(--ink); }
-    .add { font-size: 0.82rem; padding: 0.15rem 0.5rem; border-style: dashed; background: none; }
-    .outs label { display: inline-flex; gap: 0.35rem; align-items: center; background: var(--well); border-radius: 5px; padding: 0.2rem 0.55rem; }
     table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
     th { text-align: left; font-weight: 600; color: var(--soft); padding: 0.3rem 0.5rem 0.3rem 0; }
     th:not(:first-child) { text-align: right; }
@@ -72,7 +78,6 @@
     .why td.p { text-align: right; width: 6rem; }
     td { padding: 0.3rem 0.5rem 0.3rem 0; border-top: 1px solid var(--rule); vertical-align: top; }
     td.p { font-variant-numeric: tabular-nums; width: 4rem; }
-    #others td:last-child { text-align: right; }
     .err { color: #f0b090; }
     details summary { cursor: pointer; color: var(--soft); }
     details p, details li { max-width: 68ch; margin: 0.4rem 0; color: var(--soft); }
@@ -139,12 +144,10 @@
 
       <div class="panel" id="lineedit" hidden>
         <h2>Your line</h2>
-        <p class="soft" style="margin:0 0 0.4rem" id="linenote">What you do each turn until Doomsday is certain. The line stops there, and each continuation is one way it ends.</p>
+        <p class="soft" style="margin:0 0 0.4rem" id="linenote">What you do each turn until Doomsday is certain. The line stops there, and each continuation is one way it ends. Beside each play is what else you could do there, with the best odds that follow; pick one to change the line.</p>
         <div id="turns"></div>
-        <div id="outs" style="border-top:1px solid var(--rule); padding-top:0.6rem"></div>
+        <p class="soft" id="linestatus" style="margin:0.5rem 0 0"></p>
       </div>
-
-      <div class="panel" id="others" hidden></div>
 
     </main>
   </div>
@@ -199,7 +202,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig19', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig20', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -227,7 +230,7 @@
 
     async function loadDeck() {
       const r = await quick.ask('dig_deck_web', ask());
-      if (r.error) { D = null; $('decknote').innerHTML = `<span class="err">${esc(r.error)}</span>`; $('result').hidden = $('lineedit').hidden = $('others').hidden = true; return false; }
+      if (r.error) { D = null; $('decknote').innerHTML = `<span class="err">${esc(r.error)}</span>`; $('result').hidden = $('lineedit').hidden = true; return false; }
       D = r;
       const off = r.total === 60 ? '' : ` That is not 60, so check the list.`;
       $('decknote').innerHTML = `${r.total} cards.${off}` + (r.unknown.length ? ` <span class="err">Counted as blanks, because the calculator does not know them: ${r.unknown.map(esc).join(', ')}.</span>` : '');
@@ -306,7 +309,6 @@
       const e = await scorer.ask('dig_explain_web', ask({ line, budget: 1000000 }));
       if (same() && !e.error) { why = { ...e, line }; draw(); }
     }
-    function edit() { edited = true; rescore(round); }
 
     const label = (s) => s.do === 'surveil' ? `At the opponent’s end step, crack ${shown(s.card)} for ${H.surveil_land} and surveil 1` : ({ land: 'Play ', crack: 'Crack ', cast: H.playable.find(([n]) => n === s.card)?.[1] === 'cycle' ? 'Cycle ' : 'Cast ' }[s.do] + shown(s.card));
     const shown = (n) => S.plain && n === FILLER ? 'Other card' : S.plain && n === 'Murktide Regent' ? 'Blue card' : n;
@@ -329,7 +331,7 @@
     }
 
     function draw() {
-      $('result').hidden = !H; $('lineedit').hidden = $('others').hidden = !H || !!H.guaranteed;
+      $('result').hidden = !H; $('lineedit').hidden = !H || !!H.guaranteed;
       if (!H) return;
       const goal = `Doomsday by turn ${S.turn}${S.protect ? ' with protection' : ''}`;
       const ladder = sizes();
@@ -359,7 +361,7 @@
         ${S.protect && H.secured ? `<p class="soft">Protection held throughout: ${H.secured.map(esc).join(' and ')}.</p>` : ''}
         ${S.protect && !H.secured ? `<p class="soft">No sure protection in hand, so a hit has to find some too.</p>` : ''}
 `;
-      drawLine(); drawOthers();
+      drawLine();
     }
 
     const STANDARDS = [[2, 'Turn 1, protected'], [0, 'Turn 1'], [3, 'Turn 2, protected'], [1, 'Turn 2']];
@@ -386,14 +388,50 @@
         ${why.coarse ? '<p class="soft">This line has too many branches to sort its misses by the other standards.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
 
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const norm = (l) => flat(split(l));
+    /// The scored next moves after `prefix`, each with the best line that makes it.
+    function options(prefix) {
+      const by = new Map();
+      for (const f of found) {
+        const l = norm(f.line);
+        if (l.length < prefix.length || !same(l.slice(0, prefix.length), prefix)) continue;
+        const step = l[prefix.length] || { do: 'end' };
+        const key = JSON.stringify(step);
+        if (!by.has(key)) by.set(key, { step, p: f.p });
+      }
+      return [...by.values()];
+    }
+    /// Every move after `prefix`, scored or not; `more` says the shown line goes on from here.
+    function legal(prefix, more) {
+      const fetch = (n) => H.playable.some(([m, kind]) => m === n && kind === 'fetch');
+      const second = prefix.some((s) => s.do === 'pass');
+      const out = [];
+      if (prefix[prefix.length - 1]?.do !== 'surveil') {
+        const spare = [...H.playable];
+        for (const s of prefix) if (s.do === 'land' || s.do === 'cast') { const i = spare.findIndex(([n]) => n === s.card); if (i >= 0) spare.splice(i, 1); }
+        const held = prefix.filter((s) => s.do === 'land' && fetch(s.card)).map((s) => s.card);
+        for (const s of prefix) if (s.do === 'crack' || s.do === 'surveil') { const i = held.indexOf(s.card); if (i >= 0) held.splice(i, 1); }
+        for (const card of new Set(held)) { out.push({ do: 'crack', card }); if (H.surveil_land && !second && S.turn > 1) out.push({ do: 'surveil', card }); }
+        for (const [card, kind] of spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i)) out.push({ do: kind === 'land' || kind === 'fetch' ? 'land' : 'cast', card });
+      }
+      if (!second && S.turn > 1) out.push({ do: 'pass' });
+      if (more) out.push({ do: 'end' });
+      return out;
+    }
+    const optLabel = (s, prefix) => s.do === 'pass' ? 'Pass the turn' : s.do === 'end' ? (heldBy(prefix).length ? `Stop, holding ${heldBy(prefix).map(shown).join(' and ')}` : 'Stop here') : label(s);
+
     function drawLine() {
-      const bad = now?.bad || [];
-      const used = flat(turns).filter((s) => s.do !== 'crack' && s.do !== 'surveil' && s.card).map((s) => s.card);
-      const spare = [...H.playable];
-      for (const c of used) { const i = spare.findIndex(([n]) => n === c); if (i >= 0) spare.splice(i, 1); }
-      const uniq = spare.filter(([n], i) => spare.findIndex(([m]) => m === n) === i);
-      const cracked = flat(turns).filter((s) => s.do === 'crack' || s.do === 'surveil').map((s) => s.card);
-      let at = 0;
+      const line = flat(turns), bad = now?.bad || [];
+      const pick = (k, step, p) => `<button class="alt" data-at="${k}" data-step="${esc(JSON.stringify(step))}">${esc(optLabel(step, line.slice(0, k)))}${p == null ? '' : ` <b>${pct(p)}</b>`}</button>`;
+      const alts = (k, lead) => {
+        const prefix = line.slice(0, k), cur = line[k] || { do: 'end' };
+        const scored = options(prefix).filter((o) => !same(o.step, cur));
+        const rest = legal(prefix, k < line.length).filter((s) => !same(s, cur) && !scored.some((o) => same(o.step, s)));
+        if (!scored.length && !rest.length) return '';
+        const tail = [...scored.slice(4).map((o) => pick(k, o.step, o.p)), ...rest.map((s) => pick(k, s))].join('');
+        return `<span class="alts">${scored.length ? lead : ''}${scored.slice(0, 4).map((o) => pick(k, o.step, o.p)).join('')}${tail ? `<details class="more"><summary>${scored.length ? 'more' : 'other plays'}</summary>${tail}</details>` : ''}</span>`;
+      };
       const stages = fresh() ? why.stages : null;
       const group = (key, list, head, cls = '') => {
         const total = list.reduce((t, c) => t + c.p, 0);
@@ -405,23 +443,24 @@
       };
       const done = (st) => st ? group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'certain here') : '';
       const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`, 'miss') : '';
+      const passAt = line.findIndex((s) => s.do === 'pass');
       $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
-        if (k === 1 && t.length) at++;
-        const chips = t.map((s, i) => {
-          const idx = at;
-          const why = bad[at++];
+        const from = k ? passAt + 1 : 0;
+        const rows = t.map((s, i) => {
+          const idx = from + i;
+          const why = bad[idx];
           const here = stages?.find((st) => st.step === idx);
           const idle = stages && s.do === 'cast' && !why && !stages.some((st) => st.step == null ? st.turn > k + 1 : st.step >= idx);
           const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
-          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>${done(here)}`;
+          return `<div class="row"><span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}</span>${alts(idx, 'or ')}</div>${done(here)}`;
         }).join('');
-        const held = turns.slice(0, k + 1).flat().filter((s) => s.do === 'land' && H.playable.some(([n, kind]) => n === s.card && kind === 'fetch')).map((s) => s.card);
-        for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
-        const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
-        const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
-        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn</span>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : ''}${chips}${adds}${k === S.turn - 1 ? short() : ''}</div>`;
-      }).join('') + heldBy(flat(turns)).map((n) => `<div class="turn"><b>Held</b><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div>`).join('');
-      $('outs').innerHTML = '';
+        const draws = k || S.draw ? `<div class="row"><span class="step draw">Draw for the turn</span></div>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : '';
+        // The turn's last row: the pass and what could be done before it, or the line's end and how it could go on.
+        const last = !k && passAt >= 0 ? `<div class="row"><span class="step draw">Pass the turn</span>${alts(passAt, 'or first ')}</div>` : (k === 1) === (passAt >= 0) ? `<div class="row">${alts(line.length, 'or go on with ')}</div>` : '';
+        return `<div class="turn"><b>Turn ${k + 1}</b><div class="rows">${draws}${rows}${last}${k === S.turn - 1 ? short() : ''}</div></div>`;
+      }).join('') + heldBy(line).map((n) => `<div class="turn"><b>Held</b><div class="rows"><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div></div>`).join('');
+      const best = found[0] && !same(norm(found[0].line), line) ? `<button id="best">Back to the best line, ${pct(found[0].p)}</button> ` : '';
+      $('linestatus').innerHTML = best + (left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '');
     }
 
     /// A finish by turn: "T1 Personal Tutor · T2 Marsh Flats (crack), 2 Lotus Petal, Doomsday".
@@ -443,13 +482,6 @@
 
     /// Tutors in hand that `line` never casts.
     const heldBy = (line) => [...new Set(H.playable.filter(([n, kind]) => kind === 'tutor' && !line.some((s) => s.do === 'cast' && s.card === n)).map(([n]) => n))];
-    const words = (line) => (split(line).map((t, k) => t.length ? `<b>T${k + 1}</b> ` + t.filter((s) => s.do !== 'crack').map((s) => s.do === 'surveil' ? `${esc(H.surveil_land)} at the opponent’s end step` : esc(shown(s.card))).join(', ') : '').filter(Boolean).join(' &nbsp;') || 'Just draw') + heldBy(line).map((n) => ` &nbsp;<span class="soft">then ${esc(shown(n))} once it wins</span>`).join('');
-    function drawOthers() {
-      const rows = found.slice(0, 6);
-      const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '';
-      $('others').innerHTML = `<h2>Best lines for this hand</h2><p class="soft" style="margin:0 0 0.4rem">Each is what you do until Doomsday is certain. Use one to see where it gets there and how it finishes.</p><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
-    }
-
 
     function drawHow() {
       const names = ['Turn 1', 'Turn 2', 'Turn 1, protected', 'Turn 2, protected'];
@@ -460,12 +492,9 @@
 
         <h2>The dig number</h2>
         <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left. The line stops there and the sure play is made at once: a Personal Tutor still in hand is cast that turn, not where the line lists it.</p>
-        <p>The formula under the number is the one-card version:</p>
-        <p class="calc" style="margin-left:1rem">6 outs, 53 cards. Ponder, then the turn-2 draw:<br>1 − P(Ponder’s 3 miss) × P(shuffle + draw misses) × P(turn-2 draw misses)<br>= 1 − (47/53 × 46/52 × 45/51) × 47/53 × 46/52 = <b>45.7%</b></p>
         <ul>
-          <li>An out is a card that alone makes the hand sure. The page finds them from your hand and goal.</li>
-          <li>An out found too late, or after its mana is spent, stops counting. The breakdown shows which outs work at each look.</li>
-          <li>The exact number is higher when two cards together can finish the hand.</li>
+          <li>A continuation is one way the line ends: what was found, the play that follows, and what it comes to. A line's continuations add up to 100%.</li>
+          <li>Beside each play are the other plays possible there, each with the odds of the best line that makes it.</li>
           <li>Lands and mana you draw are used. Cantrips you draw are not cast.</li>
           <li>Cards you put on the bottom cannot be drawn until a fetch, Ponder or tutor shuffles.</li>
         </ul>
@@ -569,22 +598,15 @@
     $('hand').onclick = (e) => { const c = e.target.closest('[data-i]'); if (!c) return; S.hand = S.hand.filter((_, i) => i !== +c.dataset.i); $('pickbox').open = true; ignore.clear(); loadHand(); };
     $('picker').onclick = (e) => { const b = e.target.closest('[data-n]'); if (!b || b.disabled) return; S.hand = [...S.hand, b.dataset.n]; ignore.clear(); loadHand(); };
     $('turns').onclick = (e) => {
-      const d = e.target.closest('button')?.dataset; if (!d) return;
-      if (d.x) { const [k, i] = d.x.split(',').map(Number); const [s] = turns[k].splice(i, 1); if (s.do === 'land') { for (const t of turns) { const j = t.findIndex((x) => (x.do === 'crack' || x.do === 'surveil') && x.card === s.card); if (j >= 0) { t.splice(j, 1); break; } } } }
-      else if (d.up) { const [k, i] = d.up.split(',').map(Number); const t = turns[k]; [t[i - 1], t[i]] = [t[i], t[i - 1]]; }
-      else if (d.add) { const t = turns[+d.add]; const card = d.n; if (d.kind === 'land' || d.kind === 'fetch') t.push({ do: 'land', card }); if (d.kind === 'fetch' || d.kind === 'crack') t.push({ do: 'crack', card }); if (d.kind === 'cast' || d.kind === 'cycle' || d.kind === 'tutor') t.push({ do: 'cast', card }); if (d.kind === 'surveil') t.push({ do: 'surveil', card }); }
-      // The end-step crack stays last in its turn.
-      turns = turns.map((t) => [...t.filter((x) => x.do !== 'surveil'), ...t.filter((x) => x.do === 'surveil')]);
-      edit();
+      const d = e.target.closest('button')?.dataset; if (!d?.step) return;
+      const step = JSON.parse(d.step), prefix = flat(turns).slice(0, +d.at);
+      const next = step.do === 'end' ? prefix : [...prefix, step];
+      const f = found.find((f) => { const l = norm(f.line); return step.do === 'end' ? same(l, next) : same(l.slice(0, next.length), next); });
+      edited = true;
+      if (f) return show(f.line, { p: f.p, at_least: false });
+      turns = split(next); rescore(round);
     };
-    $('outs').onchange = (e) => {
-      const n = e.target.dataset.out; if (!n) return;
-      e.target.checked ? ignore.delete(n) : ignore.add(n);
-      const mine = ++round, keep = edited;
-      pool.forEach((w) => w.drop()); if (keep) rescore(mine);
-      findLines(mine);
-    };
-    $('others').onclick = (e) => { const i = e.target.dataset.use; if (i == null) return; edited = true; show(found[i].line, { p: found[i].p, at_least: false }); };
+    $('linestatus').onclick = (e) => { if (e.target.id === 'best') { edited = false; show(found[0].line, { p: found[0].p, at_least: false }); } };
 
     drawGoal(); drawDeck(); drawHand();
     if (await loadDeck()) { drawDeck(); loadHand(); }
