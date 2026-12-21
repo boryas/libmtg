@@ -441,7 +441,7 @@ mod dig_web {
             deck.iter().for_each(|(n, q, _)| counts[by_name[n]] += *q as usize);
             let odds = TABLE.with(|t| t.get_or_init(HandTable::new).odds(&counts));
             let unknown: Vec<&String> = deck.iter().map(|(n, _, _)| n).filter(|n| !catalog.contains_key(*n)).collect();
-            let cards: Vec<Value> = deck.iter().map(|(n, q, _)| json!({ "name": n, "count": q, "role": ROLES[by_name[n]] })).collect();
+            let cards: Vec<Value> = deck.iter().map(|(n, q, _)| json!({ "name": n, "count": q, "role": ROLES[by_name[n]], "land": catalog.get(n).is_some_and(|d| d.is_land()) })).collect();
             Ok(json!({ "total": total, "odds": odds, "unknown": unknown, "cards": cards }))
         }))
     }

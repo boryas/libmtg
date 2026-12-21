@@ -212,7 +212,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig23', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig25', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -226,11 +226,10 @@
     let ignore = new Set();
     let now = null;    // the shown line's score: { p, at_least } or { busy }
     let why = null;    // the shown line's breakdown
-    const opened = new Set();  // continuation groups the user has toggled from their default (hits closed, the end open)
+    const opened = new Set();  // branches the user has expanded
     const moreOpen = new Set();  // steps whose other plays are shown
     // A redraw that changes nothing leaves the page alone.
     const setHTML = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
-    const closed = new Set();  // "not yet" branches the user has collapsed
     let found = [];    // scored lines, best first
     let left = 0, gaveUp = 0;
     let round = 0;     // bumped whenever the question changes; late answers are dropped
@@ -254,7 +253,7 @@
     async function loadHand() {
       const mine = ++round;
       scorer.drop(); pool.forEach((w) => w.drop());
-      H = null; now = null; why = null; opened.clear(); closed.clear(); moreOpen.clear(); found = []; edited = false; turns = [[], []];
+      H = null; now = null; why = null; opened.clear(); moreOpen.clear(); found = []; edited = false; turns = [[], []];
       S.bottom = (S.bottom || []).slice(0, Math.max(0, 7 - S.hand.length));
       save(); drawHand();
       if (!D) return;
@@ -436,7 +435,7 @@
     }
     const optLabel = (s, prefix) => s.do === 'pass' ? 'Pass the turn' : s.do === 'end' ? (heldBy(prefix).length ? `Stop, holding ${heldBy(prefix).map(shown).join(' and ')}` : 'Stop here') : label(s);
 
-    const landish = (n) => n === 'a fetch' || n === 'a land' || ['land', 'fetch'].includes(H.playable.find(([m]) => m === n)?.[1]) || /Sea|Sewers|Island|Swamp|Cavern|Delta|Tarn|Rainforest|Flats|Strand|Catacombs|Mire|Foothills/.test(n);
+    const landish = (n) => n === 'a fetch' || n === 'a land' || n.split(' or ').every((m) => D.cards.find((c) => c.name === m)?.land);
     const any = (set) => set.length < 3 ? set.map(shown).join(' or ') : `${set.slice(0, -1).map(shown).join(', ')} or ${shown(set[set.length - 1])}`;
     /// Rows that are one play with different cards in the same role become one row.
     /// Each row: { names, finish, meets, p }; out: { slots, finish, meets, p }, likeliest first.
@@ -463,7 +462,16 @@
         const word = (set) => set.length === 1 ? set[0] : set.every(landish) ? 'the land' : 'the card';
         out.push({ slots: [...sets, ...g.loose.map((n) => [n])], finish: g.entries.map(([t, w]) => [t, w.replace(/#(\d+)$/, (_, k) => word(sets[+k]))]), meets: g.members[0].meets, p: g.members.reduce((t, m) => t + m.p, 0) });
       }
-      return out.sort((a, b) => b.p - a.p);
+      out.sort((a, b) => b.p - a.p);
+      // Lands that come to the same outcome by different plays are one row too, under the likeliest's play.
+      const folded = [];
+      for (const r of out) {
+        const land = r.slots.length === 1 && r.slots[0].every(landish);
+        const into = land && folded.find((f) => f.land && JSON.stringify(f.meets) === JSON.stringify(r.meets));
+        if (into) { into.slots = [[...into.slots[0], ...r.slots[0]]]; into.p += r.p; into.eg = true; }
+        else folded.push({ ...r, land });
+      }
+      return folded.sort((a, b) => b.p - a.p);
     }
 
     function drawLine() {
@@ -495,7 +503,7 @@
         return [...by.values()].sort((a, b) => a.before.length - b.before.length || sum(b) - sum(a)).map((g) => {
           const rows = merged(g.rows);
           const head = g.before.length ? `<tr class="sub"><td class="p">${share(sum(g))}</td><td colspan="3">after ${g.before.map((d) => `${esc(shown(d[2]))} off ${esc(where(d))}`).join(' and ')}</td></tr>` : '';
-          return head + rows.slice(0, 12).map((r) => row(r.p, r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : g.before.length ? 'nothing more' : 'already in hand', finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
+          return head + rows.slice(0, 12).map((r) => row(r.p, r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : g.before.length ? 'nothing more' : 'already in hand', (r.eg ? '<span class="soft">e.g.</span> ' : '') + finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
         }).join('');
       };
       /// The line's misses by the cards drawn that could have mattered, whenever drawn.
@@ -513,7 +521,7 @@
       const group = (key, list, head, st) => {
         const total = list.reduce((t, c) => t + c.p, 0);
         const cls = st ? '' : 'miss';
-        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) === !cls ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">${st ? 'Drew here' : 'Drew'}</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${st ? hits(list, st) : misses(list)}</table></div></details>`;
+        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">${st ? 'Drew here' : 'Drew'}</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${st ? hits(list, st) : misses(list)}</table></div></details>`;
       };
       const done = (st) => group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'Doomsday certain', st);
       const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`) : '';
@@ -547,7 +555,7 @@
           const key = `go-${st.turn}-${st.step}`;
           // The last fork's other side is the line's end, shown beside it.
           if (!items.slice(i + 1).some((x) => x.play || x.fork)) { html += done(st); continue; }
-          return html + done(st) + `<details class="branch go" data-key="${key}" ${closed.has(key) ? '' : 'open'}><summary><span class="mark">→</span> <b>${share(unmet)}</b> not yet, so the line goes on</summary><div class="rows">${tree(i + 1)}</div></details>`;
+          return html + done(st) + `<details class="branch go" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(unmet)}</b> not yet, so the line goes on</summary><div class="rows">${tree(i + 1)}</div></details>`;
         }
         return html + short();
       };
@@ -683,7 +691,7 @@
     $('deal').onclick = deal;
     $('view').onclick = (e) => { const v = e.target.dataset.v; if (!v) return; for (const b of $('view').children) b.classList.toggle('on', b === e.target); $('tool').hidden = v !== 'tool'; $('how').hidden = v !== 'how'; if (v === 'how') drawHow(); };
     $('missing').onchange = () => { drawGoal(); deal(); };
-    $('turns').addEventListener('toggle', (e) => { if (e.target.dataset?.more) { e.target.open ? moreOpen.add(+e.target.dataset.more) : moreOpen.delete(+e.target.dataset.more); return; } const k = e.target.dataset?.key; if (!k) return; const [set, on] = k.startsWith('go-') ? [closed, !e.target.open] : [opened, e.target.open === !e.target.classList.contains('miss')]; on ? set.add(k) : set.delete(k); }, true);
+    $('turns').addEventListener('toggle', (e) => { if (e.target.dataset?.more) { e.target.open ? moreOpen.add(+e.target.dataset.more) : moreOpen.delete(+e.target.dataset.more); return; } const k = e.target.dataset?.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
     $('clear').onclick = () => { S.hand = []; S.bottom = []; ignore.clear(); loadHand(); };
     $('bottom').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; S.bottom = S.bottom.filter((_, i) => i !== +b.dataset.b); ignore.clear(); loadHand(); };
