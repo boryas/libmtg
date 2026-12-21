@@ -102,6 +102,7 @@
 <body>
   <div class="top">
     <div><h1>Keep or dig</h1><p class="soft">Dig for the missing card, or mulligan to a hand that has everything?</p></div>
+    <div><span class="soft" id="linknote"></span> <button id="link">Copy a link to this hand</button></div>
   </div>
 
   <div id="tool">
@@ -198,12 +199,23 @@
     const share = (p) => p > 0 && p < 0.0005 ? 'under 0.1%' : pct(p);
     const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, bottom: [], plain: false };
     try { Object.assign(S, JSON.parse(localStorage.getItem('keep-or-dig') || '{}')); } catch { /* a private window */ }
+    // A shared link carries the deck, hand and goal as deflated JSON in base64url after "#s=".
+    const SHARED = ['deck', 'tab', 'plain', 'turn', 'draw', 'protect', 'floor', 'hand', 'bottom'];
+    const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+    const pack = async (o) => { const z = await through(new TextEncoder().encode(JSON.stringify(o)), new CompressionStream('deflate-raw')); return btoa(String.fromCharCode(...z)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+    const unpack = async (t) => JSON.parse(new TextDecoder().decode(await through(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)), new DecompressionStream('deflate-raw'))));
+    const token = location.hash.match(/^#s=([A-Za-z0-9_-]+)$/)?.[1];
+    let badLink = false;
+    if (token) {
+      try { const o = await unpack(token); for (const k of SHARED) if (k in o) S[k] = o[k]; } catch { badLink = true; }
+      history.replaceState(null, '', location.pathname + location.search);
+    }
     const save = () => { try { localStorage.setItem('keep-or-dig', JSON.stringify(S)); } catch { /* a private window */ } };
 
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig28', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig29', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -660,6 +672,14 @@
     const hold = () => { document.body.style.minHeight = `${Math.ceil(scrollY + innerHeight)}px`; };
     addEventListener('scroll', hold, { passive: true }); addEventListener('resize', hold);
     $('linestatus').onclick = (e) => { if (e.target.id === 'best') { edited = false; show(found[0].line, { p: found[0].p, at_least: false }); } };
+
+    $('link').onclick = async () => {
+      const url = `${location.origin}${location.pathname}#s=${await pack(Object.fromEntries(SHARED.map((k) => [k, S[k]])))}`;
+      try { await navigator.clipboard.writeText(url); $('linknote').textContent = 'Link copied.'; } catch { history.replaceState(null, '', url); $('linknote').textContent = 'The link is in the address bar.'; }
+      setTimeout(() => { $('linknote').textContent = ''; }, 2500);
+    };
+    if (badLink) $('linknote').textContent = 'That link could not be read.';
+    if (token && !badLink) save();
 
     drawGoal(); drawDeck(); drawHand();
     if (await loadDeck()) { drawDeck(); loadHand(); }
