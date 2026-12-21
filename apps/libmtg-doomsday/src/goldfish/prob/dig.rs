@@ -1474,8 +1474,8 @@ mod tests {
         deck.push(("Orcish Bowmasters".to_string(), 12, "main".to_string()));
         let tutor = ["Street Wraith", "Personal Tutor", "Island", "Lotus Petal", "Lotus Petal", "Thoughtseize"].map(String::from);
         let ponder = HAND.map(String::from);
-        for (hand, hit) in [(&tutor[..], Hit::Cast), (&tutor[..], Hit::Protected), (&ponder[..], Hit::Cast)] {
-            let q = Question { catalog: &catalog, deck: &deck, hand, bottom: &[], cutoff: 2, on_play: true, hit };
+        for (hand, hit, on_play) in [(&tutor[..], Hit::Cast, true), (&tutor[..], Hit::Protected, true), (&ponder[..], Hit::Cast, true), (&ponder[..], Hit::Cast, false)] {
+            let q = Question { catalog: &catalog, deck: &deck, hand, bottom: &[], cutoff: 2, on_play, hit };
             let (mut merged, mut each) = (q.scorer(&[]), q.scorer(&[]));
             each.prob.exhaustive = true;
             for l in q.lines().iter().take(8) {

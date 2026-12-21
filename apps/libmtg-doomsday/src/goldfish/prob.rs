@@ -741,11 +741,19 @@ impl Prob {
         v
     }
 
-    /// Cards still to be acquired from this position: the looks in hand and the draw
-    /// steps before the cutoff (a cantrip's extra sight is bounded the same way).
+    /// An upper bound on the new cards this position can still put in hand: the draw steps
+    /// before the cutoff, and for each look in hand the cards it draws or leaves known on
+    /// top, where another draw can take them.
     fn acquirable(&self) -> usize {
-        let looks = self.looks.iter().filter(|id| self.hand.contains(id)).count();
-        looks + (self.cutoff - self.turn) as usize
+        let sight = |f: &Facts| match f.dig.filter(|_| f.cantrip) {
+            Some(DigShape::DrawPutBack { draw, .. }) => draw,
+            Some(DigShape::LookMayShuffleDraw { look }) => look,
+            Some(DigShape::ScryDraw { n }) | Some(DigShape::SurveilDraw { n }) => n.max(1),
+            Some(DigShape::DigTake { take, .. }) => take,
+            None => 1,
+        };
+        let looks: u32 = self.looks.iter().filter(|id| self.hand.contains(id)).map(|&id| sight(self.facts(id))).sum();
+        looks as usize + (self.cutoff - self.turn) as usize
     }
 
     fn lib_classes(&self) -> Vec<Class> {
@@ -794,6 +802,8 @@ impl Prob {
     /// to draw with) may need a partner once the turn has passed or the line has spent
     /// the cycler, and that partner has to be told apart from a blank if it is drawn first.
     /// A line's positions ahead are its remaining steps; without one, the later turns.
+    /// `acquire` bounds the cards still to come from the position asked about, and holds
+    /// for the positions ahead: a look the walk spends there showed its cards on the way.
     fn completing_by_turn(&mut self, classes: &[Class], acquire: usize, rel: &mut Vec<Class>) {
         self.completing_here(classes, acquire, rel);
         if let Some(line) = self.line.clone() {
@@ -849,7 +859,9 @@ impl Prob {
 
     /// Classes in a one-, two- or three-card completion of `standard` (`None`: the hit).
     fn completing(&mut self, classes: &[Class], acquire: usize, standard: Option<u8>) -> Vec<Class> {
-        let acquire = acquire + self.acquirable();
+        // A walked line may have taken a class's last copy out of the library.
+        let classes: Vec<Class> = classes.iter().copied().filter(|&c| !self.lib[c as usize].is_empty()).collect();
+        let classes = &classes[..];
         let mut rel: Vec<Class> = Vec::new();
         for &c in classes {
             let id = self.draw_class(c);
@@ -881,15 +893,16 @@ impl Prob {
         }
         // Three-card completions are searched for the hit alone.
         if acquire >= 3 && standard.is_none() {
-            let mana: Vec<Class> = rest.iter().copied().filter(|&c| {
-                let f = self.cf(c);
-                f.any_mana || f.petal || self.names[c as usize] == DOOMSDAY || self.hit == dig::Hit::Protected || recipe::is_black_ritual(self.lib[c as usize].first().and_then(|&id| self.def(id)).expect("def"))
-            }).collect();
-            for (i, &a) in mana.iter().enumerate() {
-                for (j, &b) in mana[i..].iter().enumerate() {
-                    for &c in &mana[i + j..] {
+            // A triple holding a completing pair says nothing of its third card.
+            let pairs: Vec<(Class, Class)> = hits.chunks(2).map(|p| (p[0], p[1])).collect();
+            for (i, &a) in rest.iter().enumerate() {
+                for (j, &b) in rest[i..].iter().enumerate() {
+                    for &c in &rest[i + j..] {
                         let need = |k: Class| [a, b, c].iter().filter(|&&x| x == k).count();
-                        if [a, b, c].iter().any(|&k| self.lib[k as usize].len() < need(k)) {
+                        if [a, b, c].iter().any(|&k| self.lib[k as usize].len() < need(k)) || [a, b, c].iter().all(|k| hits.contains(k)) {
+                            continue;
+                        }
+                        if pairs.iter().any(|&(x, y)| if x == y { need(x) >= 2 } else { need(x) >= 1 && need(y) >= 1 }) {
                             continue;
                         }
                         let x = self.draw_class(a);
@@ -920,6 +933,7 @@ impl Prob {
         let classes: Vec<Class> = (1..self.lib.len()).filter(|&i| !self.lib[i].is_empty() || self.hand.iter().any(|&h| self.class(h) as usize == i) || self.top.iter().any(|&t| self.class(t) as usize == i)).map(|i| i as Class).collect();
         let classes: Vec<Class> = classes.into_iter().filter(|&c| !self.lib[c as usize].is_empty()).collect();
         let mut rel = Vec::new();
+        let acquire = acquire + self.acquirable();
         self.completing_by_turn(&classes, acquire, &mut rel);
         // Mana a look still in hand could be paid with: Petals, and lands while a drop
         // remains this turn or a later turn is still to come.
