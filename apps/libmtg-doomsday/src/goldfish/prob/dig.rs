@@ -639,7 +639,28 @@ impl Prob {
 
     /// The planner's play for `goal` by turn `by`, and the drawn cards it uses.
     fn play(&self, goal: Goal, by: u32, kept: Option<&'static str>) -> (Finish, Vec<String>) {
-        let Some(plan) = plan::plan_goal(&self.state, self.who, self.spent, by, goal) else { return Default::default() };
+        let Some(mut plan) = plan::plan_goal(&self.state, self.who, self.spent, by, goal) else { return Default::default() };
+        // Of the plays as fast, the one shown plays each drawn land as late as it can, so
+        // that lands which do the same job come out as the same play.
+        let drawn: Vec<(ObjId, u32)> = plan.steps.iter().filter_map(|&(turn, step)| match step {
+            plan::Step::PlayLand(id) if !self.opening.contains(&id) => Some((id, turn)),
+            _ => None,
+        }).collect();
+        let mut held: Vec<(ObjId, u32)> = Vec::new();
+        for (id, turn) in drawn {
+            for later in (turn + 1..=plan.turn).rev() {
+                held.push((id, later));
+                match plan::plan_goal_holding(&self.state, self.who, self.spent, by, goal, &held) {
+                    Some(p) if p.turn == plan.turn => {
+                        plan = p;
+                        break;
+                    }
+                    _ => {
+                        held.pop();
+                    }
+                }
+            }
+        }
         let mut out: Finish = plan
             .steps
             .iter()

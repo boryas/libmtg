@@ -131,6 +131,8 @@ struct InPlay {
 
 /// What the state says, read once.
 struct Facts<'a> {
+    /// Lands the plan may not play before a turn: see [`plan_goal_holding`].
+    held: Vec<(ObjId, u32)>,
     state: &'a SimState,
     who: PlayerId,
     now: u32,
@@ -212,6 +214,11 @@ pub(super) fn role_of(state: &SimState, who: PlayerId, id: ObjId) -> Role {
 }
 
 impl<'a> Facts<'a> {
+    /// The first turn the plan may play land `id`.
+    fn held_until(&self, id: ObjId) -> u32 {
+        self.held.iter().find(|h| h.0 == id).map_or(self.now, |h| h.1.max(self.now))
+    }
+
     fn read(state: &'a SimState, who: PlayerId, spent: Spent) -> Facts<'a> {
         let now = (state.current_turn as u32).max(1);
         let pool = &state.player(who).pool;
@@ -244,6 +251,7 @@ impl<'a> Facts<'a> {
             }
         }
         Facts {
+            held: Vec::new(),
             state,
             who,
             now,
@@ -668,7 +676,8 @@ impl<'f, 'a> Search<'f, 'a> {
             if !info.makes(c) {
                 continue;
             }
-            let turns: Vec<u32> = if info.enters_tapped { (self.f.now..t).collect() } else { (self.f.now..=t).collect() };
+            let from = self.f.held_until(id);
+            let turns: Vec<u32> = if info.enters_tapped { (from..t).collect() } else { (from..=t).collect() };
             for pt in turns {
                 if !self.land_drop_free(pt) || (info.fetch && self.no_fetch.contains(&pt)) {
                     continue;
@@ -806,7 +815,7 @@ impl<'f, 'a> Search<'f, 'a> {
         // A land from hand, played for the purpose (it can still be tapped first).
         for (id, role) in self.hand(|r| matches!(r, Role::Land(_))) {
             let Role::Land(info) = role else { unreachable!() };
-            for pt in self.f.now..=t {
+            for pt in self.f.held_until(id)..=t {
                 if !self.land_drop_free(pt) || (info.fetch && self.no_fetch.contains(&pt)) {
                     continue;
                 }
@@ -851,7 +860,13 @@ fn tap_color(info: LandInfo) -> Option<Color> {
 /// The earliest plan casting `goal` by `max_turn`, after `spent` (see
 /// [`recipe::Spent`]) has been charged to this turn.
 pub fn plan_goal(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32, goal: Goal) -> Option<Plan> {
+    plan_goal_holding(state, who, spent, max_turn, goal, &[])
+}
+
+/// [`plan_goal`] where each land of `held` is not played before its turn.
+pub fn plan_goal_holding(state: &SimState, who: PlayerId, spent: Spent, max_turn: u32, goal: Goal, held: &[(ObjId, u32)]) -> Option<Plan> {
     let mut f = Facts::read(state, who, spent);
+    f.held = held.to_vec();
     if goal == Goal::DoomsdayHolding {
         f.hand.iter_mut().filter(|(_, r)| *r == Role::Led).for_each(|(_, r)| *r = Role::Other);
         f.led_in_play = None;
