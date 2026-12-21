@@ -87,9 +87,6 @@
     table { border-collapse: collapse; width: 100%; font-size: 0.86rem; }
     th { text-align: left; font-weight: 600; color: var(--soft); padding: 0.3rem 0.5rem 0.3rem 0; }
     th:not(:first-child) { text-align: right; }
-    .why { margin-top: 0.8rem; border-top: 1px solid var(--rule); padding-top: 0.6rem; }
-    .why table { margin: 0.5rem 0 0.8rem; max-width: 34rem; }
-    .why td.p { text-align: right; width: 6rem; }
     td { padding: 0.3rem 0.5rem 0.3rem 0; border-top: 1px solid var(--rule); vertical-align: top; }
     td.p { font-variant-numeric: tabular-nums; width: 4rem; }
     .err { color: #f0b090; }
@@ -99,23 +96,13 @@
     .scroll { overflow-x: auto; }
     .calc { font-size: 0.84rem; color: var(--soft); margin-top: 0.45rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .calc b { color: var(--ink); font-weight: 600; }
-    .calc span[title] { border-bottom: 1px dotted var(--soft); cursor: help; }
     .top { display: flex; flex-wrap: wrap; gap: 0.6rem 1.2rem; align-items: baseline; justify-content: space-between; max-width: 78rem; margin-bottom: 0.8rem; }
-    #how { max-width: 52rem; }
-    #how h2 { margin-top: 1.1rem; } #how h2:first-child { margin-top: 0; }
-    #how p, #how li { max-width: 70ch; margin: 0.35rem 0; }
-    #how ul { padding-left: 1.2rem; }
-    #how table { margin: 0.5rem 0; }
-    #how td.p, #how th.p { text-align: right; width: auto; }
   </style>
 </head>
 <body>
   <div class="top">
     <div><h1>Keep or dig</h1><p class="soft">Dig for the missing card, or mulligan to a hand that has everything?</p></div>
-    <div class="seg" id="view"><button data-v="tool" class="on">Calculator</button><button data-v="how">How it’s calculated</button></div>
   </div>
-
-  <div id="how" class="panel" hidden></div>
 
   <div id="tool">
   <div class="panel row goal">
@@ -216,7 +203,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig27', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig28', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -585,45 +572,6 @@
     /// Tutors in hand that `line` never casts.
     const heldBy = (line) => [...new Set(H.playable.filter(([n, kind]) => kind === 'tutor' && !line.some((s) => s.do === 'cast' && s.card === n)).map(([n]) => n))];
 
-    function drawHow() {
-      const names = ['Turn 1', 'Turn 2', 'Turn 1, protected', 'Turn 2, protected'];
-      const yours = D ? `<div class="scroll"><table><tr><th>Your list: a fresh seven holds a sure hand of</th>${[7, 6, 5, 4, 3].map((n) => `<th class="p">${n} cards</th>`).join('')}</tr>${names.map((n, r) => `<tr><td>${n}</td>${[7, 6, 5, 4, 3].map((k) => `<td class="p">${pct(D.odds[r][k])}</td>`).join('')}</tr>`).join('')}</table></div>` : '';
-      $('how').innerHTML = `
-        <h2>A sure hand</h2>
-        <p>A hand is sure when Doomsday can be cast by your turn limit with the cards in it alone. A planner checks land drops, colours, fetches, Petals, rituals and Lion’s Eye Diamond. With protection, it must also hold Force of Will or Misdirection with a blue card, Daze with an Island, or a discard spell it can pay for.</p>
-
-        <h2>The dig number</h2>
-        <p>Exact, not simulated. Your line is followed step by step. Every set of cards a look can show is weighted by its chance, and each open choice (which card to take, shuffle or not, what to put back) is made for the best odds. A branch counts once the hand is sure with the mana left. The line stops there and the sure play is made at once: a Personal Tutor still in hand is cast that turn, not where the line lists it.</p>
-        <ul>
-          <li>A continuation is one way the line ends: what was found, the play that follows, and what it comes to. A line's continuations add up to 100%.</li>
-          <li>Beside each play are the other plays possible there, each with the odds of the best line that makes it.</li>
-          <li>Lands and mana you draw are used. Cantrips you draw are not cast.</li>
-          <li>Cards you put on the bottom cannot be drawn until a fetch, Ponder or tutor shuffles.</li>
-        </ul>
-
-        <h2>The mulligan number</h2>
-        <p>The chance that one of your next hands is sure, with no help from draws:</p>
-        <p class="calc" style="margin-left:1rem">1 − P(no sure 6) × P(no sure 5) × P(no sure 4)</p>
-        <p>Each mulligan is a fresh seven from which you keep the best six, five or four. So “a sure 5” means the seven contains a sure hand of five cards or fewer.</p>
-        ${yours}
-        <p>Those chances are counted exactly, not sampled. Every card is one of 21 kinds (Doomsday, Petal, Dark Ritual, one-mana cantrip, fetch, dual, Force, blank and so on). A list of 1,148 smallest sure hands decides every possible seven: a seven is sure at five cards if it contains one of them with five cards or fewer.</p>
-        <div class="scroll"><table>
-          <tr><th>Goal</th><th class="p">Smallest sure hands</th><th style="text-align:left; padding-left:1rem">Examples</th></tr>
-          <tr><td>Turn 1</td><td class="p">100</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Petal<br>Doomsday, Dark Ritual, black land<br>Doomsday, three Petals<br>Tutor, Petal, Dark Ritual, Street Wraith, blue land<br>Tutor, Lion’s Eye Diamond, Edge of Autumn, blue land</td></tr>
-          <tr><td>Turn 2</td><td class="p">133</td><td style="padding-left:1rem">Doomsday, Dark Ritual, tapped dual<br>Tutor, Dark Ritual, Underground Sea<br>Doomsday, Cabal Ritual, Underground Sea, Island</td></tr>
-          <tr><td>Turn 1, protected</td><td class="p">223</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Underground Sea, Daze<br>Doomsday, Tutor, Petal, Dark Ritual, Force of Will</td></tr>
-          <tr><td>Turn 2, protected</td><td class="p">692</td><td style="padding-left:1rem">Doomsday, Dark Ritual, Swamp, Thoughtseize<br>Tutor, Dark Ritual, Underground Sea, Force of Will, blue card</td></tr>
-        </table></div>
-        <p>A fetch counts as whatever it can find in your list, so with Underground Seas every blue or black fetch is the same kind.</p>
-
-        <h2>What both numbers leave out</h2>
-        <ul>
-          <li>The opponent. Doomsday cast is a hit, whatever happens next.</li>
-          <li>The mulligan number counts only sure hands. You would also keep good gambles, so it is low, more so on the draw.</li>
-          <li>Both run low by different amounts. A gap of a point or two is not a real difference.</li>
-        </ul>`;
-    }
-
     function drawDeck() {
       for (const b of $('decktab').children) b.classList.toggle('on', b.dataset.v === S.tab);
       $('deck').hidden = S.tab !== 'list'; $('counts').hidden = S.tab === 'list';
@@ -690,7 +638,6 @@
     $('deck').oninput = () => { clearTimeout(typing); typing = setTimeout(async () => { S.deck = $('deck').value; S.plain = false; S.bottom = []; ignore.clear(); round++; H = null; save(); if (!await loadDeck()) return; const fits = S.hand.every((h, i) => S.hand.slice(0, i + 1).filter((x) => x === h).length <= D.cards.filter((c) => c.name === h).reduce((t, c) => t + c.count, 0)); fits ? loadHand() : deal(); }, 500); };
     $('counts').onchange = fromCounts;
     $('deal').onclick = deal;
-    $('view').onclick = (e) => { const v = e.target.dataset.v; if (!v) return; for (const b of $('view').children) b.classList.toggle('on', b === e.target); $('tool').hidden = v !== 'tool'; $('how').hidden = v !== 'how'; if (v === 'how') drawHow(); };
     $('missing').onchange = () => { drawGoal(); deal(); };
     $('turns').addEventListener('toggle', (e) => { if (e.target.dataset?.more) { e.target.open ? moreOpen.add(+e.target.dataset.more) : moreOpen.delete(+e.target.dataset.more); return; } const k = e.target.dataset?.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
