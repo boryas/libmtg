@@ -49,7 +49,12 @@
     .step { display: inline-flex; align-items: center; background: #24406e; border-radius: 5px; padding: 0.2rem 0.2rem 0.2rem 0.6rem; }
     .step.draw { background: none; border: 1px dashed #3a5a8a; color: var(--soft); padding-right: 0.6rem; }
     .step.bad { background: #5a3226; }
-    .done { color: #9fd3a0; font-size: 0.85em; }
+    .branch { flex-basis: 100%; margin-left: 4.6rem; padding-left: 0.6rem; border-left: 2px solid #9fd3a0; font-size: 0.92em; }
+    .branch b { width: auto; color: #9fd3a0; }
+    .branch.miss { border-left-color: var(--rule); color: var(--soft); }
+    .branch details { display: inline; }
+    .branch table { margin: 0.3rem 0; }
+    @media (max-width: 600px) { .branch { margin-left: 0.4rem; } }
     .step button { border: 0; background: none; padding: 0 0.4rem; color: var(--soft); }
     .step button:hover { color: var(--ink); }
     .add { font-size: 0.82rem; padding: 0.15rem 0.5rem; border-style: dashed; background: none; }
@@ -129,6 +134,7 @@
 
       <div class="panel" id="lineedit" hidden>
         <h2>Your line</h2>
+        <p class="soft" style="margin:0 0 0.4rem">What you do each turn until Doomsday is certain. A green row is a point where it becomes certain: the line stops there and finishes as shown.</p>
         <div id="turns"></div>
         <div id="outs" style="border-top:1px solid var(--rule); padding-top:0.6rem"></div>
       </div>
@@ -188,7 +194,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig9', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig12', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -420,7 +426,13 @@
       const cracked = flat(turns).filter((s) => s.do === 'crack' || s.do === 'surveil').map((s) => s.card);
       let at = 0;
       const stages = why && JSON.stringify(why.line) === JSON.stringify(flat(turns)) ? why.stages : null;
-      const done = (st) => st ? `&nbsp;<span class="done" title="In this share of games the hand is sure right here. The rest is then played at once, whatever the line says next.">${share(st.p)} done</span>` : '';
+      const done = (st) => {
+        if (!st) return '';
+        const [[top], ...rest] = st.finishes;
+        const more = rest.length ? ` <details><summary>${rest.length} more</summary><table>${st.finishes.map(([f, p]) => `<tr><td class="p">${share(p)}</td><td>${finishText(f)}</td></tr>`).join('')}</table></details>` : '';
+        const on = st.found.map(([names, p]) => `${names.length ? names.map((n) => esc(shown(n))).join(' + ') : 'two other cards'}${st.found.length > 1 ? ' ' + share(p) : ''}`).join(' · ');
+        return `<div class="branch"><b>${share(st.p)}</b> certain here. Hits: ${on}${top.length ? `<br>${rest.length ? 'Then, most often: ' : 'Then: '}${finishText(top)}` : ''}${more}</div>`;
+      };
       $('turns').innerHTML = turns.slice(0, S.turn).map((t, k) => {
         if (k === 1 && t.length) at++;
         const chips = t.map((s, i) => {
@@ -429,18 +441,37 @@
           const here = stages?.find((st) => st.step === idx);
           const idle = stages && s.do === 'cast' && !why && !stages.some((st) => st.step == null ? st.turn > k + 1 : st.step >= idx);
           const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
-          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${done(here)}${idle ? '&nbsp;<span class="soft" title="No game is won at or after this step. Casting it earlier, or only once an out shows up, is what the done shares count.">(adds nothing here)</span>' : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>`;
+          return `<span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}${i && s.do !== 'surveil' ? `<button data-up="${k},${i}" aria-label="Do ${esc(label(s))} earlier" title="Earlier">‹</button>` : ''}<button data-x="${k},${i}" aria-label="Remove ${esc(label(s))}" title="Remove">×</button></span>${done(here)}`;
         }).join('');
         const held = turns.slice(0, k + 1).flat().filter((s) => s.do === 'land' && H.playable.some(([n, kind]) => n === s.card && kind === 'fetch')).map((s) => s.card);
         for (const c of cracked) { const i = held.indexOf(c); if (i >= 0) held.splice(i, 1); }
         const late = H.surveil_land && k < S.turn - 1 ? held.filter((n, i) => held.indexOf(n) === i).map((n) => [n, 'surveil']) : [];
         const adds = [...held.map((n) => [n, 'crack']), ...uniq, ...late].map(([n, kind]) => `<button class="add" data-add="${k}" data-kind="${kind}" data-n="${esc(n)}">+ ${kind === 'crack' ? 'Crack ' : ''}${kind === 'surveil' ? `Crack ${esc(shown(n))} at the opponent’s end step for ${esc(H.surveil_land)}` : esc(shown(n))}</button>`).join('');
-        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn${done(stages?.find((st) => st.step == null && st.turn === k + 1))}</span>` : ''}${chips}${adds}</div>`;
+        return `<div class="turn"><b>Turn ${k + 1}</b>${k || S.draw ? `<span class="step draw">Draw for the turn</span>${done(stages?.find((st) => st.step == null && st.turn === k + 1))}` : ''}${chips}${adds}${stages && k === S.turn - 1 ? `<div class="branch miss">${share(1 - why.p)} no Doomsday by turn ${S.turn}</div>` : ''}</div>`;
       }).join('') + heldBy(flat(turns)).map((n) => `<div class="turn"><b>Held</b><span class="step draw" title="Cast blind, it fixes the next draw as Doomsday. Held, it is cast the turn the mana for Doomsday is there.">${esc(shown(n))}: cast the moment it makes Doomsday certain</span></div>`).join('');
       const total = D.total - S.hand.length - S.bottom.length;
-      $('outs').innerHTML = H.outs.length
-        ? `<div class="row outs"><span>Outs</span>${H.outs.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}<span class="soft">of ${total} cards. Untick to ignore one.</span></div>`
-        : `<p class="soft">No single card completes this hand.</p>`;
+      // The cards that complete this line somewhere; until that is known, the hand with any one card added.
+      const hits = stages ? [...why.hits, ...H.outs.filter(([n]) => ignore.has(n) && !why.hits.some(([m]) => m === n))] : H.outs;
+      $('outs').innerHTML = hits.length
+        ? `<div class="row outs"><span>${stages ? 'Hits in this line' : 'Outs'}</span>${hits.map(([n, k]) => `<label><input type="checkbox" data-out="${esc(n)}" ${ignore.has(n) ? '' : 'checked'}>${k} ${esc(S.plain ? COUNTS.find(([c]) => c === n)?.[1] || n : n)}</label>`).join('')}<span class="soft">of ${total} cards. Untick to ignore one.</span></div>`
+        : `<p class="soft">No single card completes this ${stages ? 'line' : 'hand'}.</p>`;
+    }
+
+    /// A finish by turn: "T1 Personal Tutor · T2 Marsh Flats (crack), 2 Lotus Petal, Doomsday".
+    function finishText(finish) {
+      const turnsOf = [...new Set(finish.map(([t]) => t).filter(Boolean))];
+      const parts = turnsOf.map((t) => {
+        const out = [];
+        for (const [, what] of finish.filter(([u]) => u === t)) {
+          const last = out[out.length - 1];
+          const name = what.replace(/^play /, '');
+          if (what.startsWith('crack ') && last?.name === what.slice(6)) last.crack = true;
+          else if (last?.name === name && !last.crack) last.n++;
+          else out.push({ name, n: 1 });
+        }
+        return `<b>T${t}</b> ` + out.map((o) => `${o.n > 1 ? o.n + ' ' : ''}${esc(shown(o.name))}${o.crack ? ' (crack)' : ''}`).join(', ');
+      });
+      return parts.join(' · ') + finish.filter(([t]) => !t).map(([, what]) => `, ${esc(what)}`).join('');
     }
 
     /// Tutors in hand that `line` never casts.
@@ -449,7 +480,7 @@
     function drawOthers() {
       const rows = found.slice(0, 6);
       const status = left ? `Checking ${left} more ${left === 1 ? 'line' : 'lines'}…` : gaveUp ? `${gaveUp} more ${gaveUp === 1 ? 'line takes' : 'lines take'} too long to check.` : '';
-      $('others').innerHTML = `<h2>Best lines for this hand</h2><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
+      $('others').innerHTML = `<h2>Best lines for this hand</h2><p class="soft" style="margin:0 0 0.4rem">Each is what you do until Doomsday is certain. Use one to see where it gets there and how it finishes.</p><div class="scroll"><table>${rows.map((f, i) => `<tr><td class="p">${pct(f.p)}</td><td>${words(f.line)}</td><td><button data-use="${i}">Use</button></td></tr>`).join('')}</table></div><p class="soft">${status}</p>`;
     }
 
 

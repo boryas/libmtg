@@ -45,8 +45,8 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Mark {
     /// The hand became a hit after `step` (`None`: a draw step) of `turn`, having drawn
-    /// these of the single-card outs.
-    Hit { turn: u32, step: Option<usize>, found: Vec<String> },
+    /// these of the single-card outs; `finish` is [`Prob::finish`] from there.
+    Hit { turn: u32, step: Option<usize>, found: Vec<String>, finish: Finish },
     /// A choice the line leaves open was made this way at `step`.
     Chose { step: usize, what: &'static str },
 }
@@ -62,6 +62,8 @@ pub(super) struct Tally {
     open: Vec<(f64, Shares, Shares)>,
     by_position: HashMap<u64, (f64, Shares)>,
     singles: Vec<String>,
+    /// Classes of the single-card outs drawn in some hit.
+    hits: Vec<Class>,
 }
 
 fn add(shares: &mut Shares, mark: usize, p: f64) {
@@ -71,12 +73,20 @@ fn add(shares: &mut Shares, mark: usize, p: f64) {
     }
 }
 
+/// A play that needs no more luck: what is done on which turn, mana taps left out. Turn 0
+/// holds what has no turn of its own (protection kept, a discard spell fitted in).
+pub type Finish = Vec<(u32, String)>;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stage {
     pub turn: u32,
     /// Index into the line; `None` is the turn's draw step.
     pub step: Option<usize>,
     pub p: f64,
+    /// The single-card outs drawn by then, as [`Explanation::found`].
+    pub found: Vec<(Vec<String>, f64)>,
+    /// How the hands completed here are played out, most likely first.
+    pub finishes: Vec<(Finish, f64)>,
 }
 
 /// A line's probability split by when the hand was completed, by the single-card outs
@@ -87,6 +97,8 @@ pub struct Explanation {
     pub library: usize,
     pub stages: Vec<Stage>,
     pub found: Vec<(Vec<String>, f64)>,
+    /// The cards behind `found`, with their copies in the library.
+    pub hits: Vec<(String, usize)>,
     pub choices: Vec<(usize, &'static str, f64)>,
     /// The line's sights if every one misses; `None` when a tutor makes them moot.
     pub looks: Option<Vec<Look>>,
@@ -411,13 +423,34 @@ impl Scorer {
         let v = p.p_cast(self.on_play);
         let tally = p.tally.take().expect("set above");
         let looks = self.looks(line);
-        let mut out = Explanation { p: v, library, stages: Vec::new(), found: Vec::new(), choices: Vec::new(), looks };
+        let p = &self.prob;
+        let mut hits: Vec<(String, usize)> = Vec::new();
+        for (&id, class) in p.class_of.iter().filter(|(id, _)| !p.opening.contains(id)) {
+            if tally.hits.contains(class) {
+                match hits.iter_mut().find(|h| h.0 == p.name(id)) {
+                    Some(h) => h.1 += 1,
+                    None => hits.push((p.name(id).to_string(), 1)),
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut out = Explanation { p: v, library, stages: Vec::new(), found: Vec::new(), hits, choices: Vec::new(), looks };
         for (mark, share) in tally.shares.expect("no choice is left open") {
             match &tally.marks[mark] {
-                Mark::Hit { turn, step, found } => {
-                    match out.stages.iter_mut().find(|s| s.turn == *turn && s.step == *step) {
-                        Some(s) => s.p += share,
-                        None => out.stages.push(Stage { turn: *turn, step: *step, p: share }),
+                Mark::Hit { turn, step, found, finish } => {
+                    let at = out.stages.iter().position(|s| s.turn == *turn && s.step == *step).unwrap_or_else(|| {
+                        out.stages.push(Stage { turn: *turn, step: *step, p: 0.0, found: Vec::new(), finishes: Vec::new() });
+                        out.stages.len() - 1
+                    });
+                    let stage = &mut out.stages[at];
+                    stage.p += share;
+                    match stage.finishes.iter_mut().find(|(f, _)| f == finish) {
+                        Some(f) => f.1 += share,
+                        None => stage.finishes.push((finish.clone(), share)),
+                    }
+                    match stage.found.iter_mut().find(|(f, _)| f == found) {
+                        Some(f) => f.1 += share,
+                        None => stage.found.push((found.clone(), share)),
                     }
                     match out.found.iter_mut().find(|(f, _)| f == found) {
                         Some(f) => f.1 += share,
@@ -428,6 +461,10 @@ impl Scorer {
             }
         }
         out.stages.sort_by_key(|s| (s.turn, s.step.map_or(0, |i| i + 1)));
+        for s in &mut out.stages {
+            s.finishes.sort_by(|a, b| b.1.total_cmp(&a.1));
+            s.found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
         out.found.sort_by(|a, b| b.1.total_cmp(&a.1));
         out.choices.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.total_cmp(&a.2)));
         out
@@ -469,6 +506,59 @@ impl Prob {
             _ => Goal::Doomsday,
         };
         plan::plan_goal(&self.state, self.who, self.spent, self.cutoff, goal).is_some()
+    }
+
+    /// The card as a finish names it: a drawn card stands for every card of its class.
+    fn said(&self, id: ObjId) -> String {
+        if self.opening.contains(&id) {
+            return self.name(id).to_string();
+        }
+        let class = self.class(id);
+        let mut names: Vec<&str> = self.class_of.iter().filter(|&(_, &c)| c == class).map(|(&other, _)| self.name(other)).collect();
+        names.sort();
+        names.dedup();
+        match names.len() {
+            1 => names[0].to_string(),
+            _ if self.cf(class).fetch => "a fetch".to_string(),
+            2 => names.join(" or "),
+            _ => "a land".to_string(),
+        }
+    }
+
+    /// The planner's play from a position [`Prob::leaf_hits`] accepts.
+    pub(super) fn finish(&self) -> Finish {
+        let (goal, kept) = match &self.hit {
+            Hit::Find(_) => return Vec::new(),
+            Hit::Protected if !self.stripped => {
+                match recipe::deterministic_protected_cast_spent(&self.state, self.who, self.spent, self.cutoff) {
+                    Some((_, held)) if held.daze => (Goal::DoomsdayHolding, Some("holding Daze")),
+                    Some((_, held)) if held.force => (Goal::DoomsdayHolding, Some("holding a pitch counter")),
+                    Some(_) => (Goal::Doomsday, Some("with a discard spell first")),
+                    None => return Vec::new(),
+                }
+            }
+            Hit::Holding(_) => (Goal::DoomsdayHolding, None),
+            _ => (Goal::Doomsday, None),
+        };
+        let Some(plan) = plan::plan_goal(&self.state, self.who, self.spent, self.cutoff, goal) else { return Vec::new() };
+        let mut out: Finish = plan
+            .steps
+            .iter()
+            .filter_map(|&(turn, step)| {
+                let what = match step {
+                    plan::Step::Tap { .. } => return None,
+                    plan::Step::PlayLand(id) => format!("play {}", self.said(id)),
+                    plan::Step::CrackFetch { fetch, .. } => format!("crack {}", self.said(fetch)),
+                    plan::Step::Cycle { id, .. } => format!("cycle {}", self.said(id)),
+                    plan::Step::CrackLed { id, .. } => format!("crack {} in response", self.said(id)),
+                    plan::Step::CastPetal { id, .. } | plan::Step::CastRitual(id) | plan::Step::CastLed(id) | plan::Step::CastTutor(id) | plan::Step::CastCantrip(id) | plan::Step::Cast(id) => self.said(id),
+                    plan::Step::CastDoomsday => "Doomsday".to_string(),
+                };
+                Some((turn, what))
+            })
+            .collect();
+        out.extend(kept.map(|k| (0, k.to_string())));
+        out
     }
 
     /// Ways to pay a look. On a line the lands are played by its own steps, and a Petal
@@ -703,14 +793,20 @@ impl Prob {
                 };
                 let singles = &self.tally.as_ref().expect("explaining").singles;
                 let mut found: Vec<String> = Vec::new();
+                let mut classes: Vec<Class> = Vec::new();
                 for &id in self.hand.iter().filter(|id| !self.opening.contains(id)) {
-                    let n = self.name(id);
-                    if singles.iter().any(|s| s == n) && !found.iter().any(|f| f == n) {
-                        found.push(n.to_string());
+                    let class = self.class(id);
+                    let single = self.class_of.iter().any(|(&other, &c)| c == class && singles.iter().any(|s| s == self.name(other)));
+                    if single && !classes.contains(&class) {
+                        classes.push(class);
+                        found.push(self.said(id));
                     }
                 }
                 found.sort();
-                self.mark(Mark::Hit { turn: self.turn, step, found });
+                let hits = &mut self.tally.as_mut().expect("explaining").hits;
+                classes.into_iter().for_each(|c| if !hits.contains(&c) { hits.push(c) });
+                let finish = self.finish();
+                self.mark(Mark::Hit { turn: self.turn, step, found, finish });
                 1.0
             } else if self.line.is_some() {
                 self.follow()
@@ -1140,6 +1236,18 @@ mod tests {
         let mut scorer = q.scorer(&[]);
         let dead_last = line(&[("land", "Island"), ("cast", "Street Wraith"), ("pass", ""), ("cast", "Personal Tutor")]);
         assert_eq!(scorer.score(&held, 0).p, scorer.score(&dead_last, 0).p);
+        let e = scorer.explain(&held, &[]);
+        let after_wraith = e.stages.iter().find(|s| s.step == Some(1)).expect("the Wraith finds mana");
+        let (finish, _) = &after_wraith.finishes[0];
+        assert!(finish.contains(&(1, "Personal Tutor".to_string())) && finish.contains(&(2, "Doomsday".to_string())), "{finish:?}");
+        for s in &e.stages {
+            assert!((s.finishes.iter().map(|f| f.1).sum::<f64>() - s.p).abs() < 1e-12);
+            assert!((s.found.iter().map(|f| f.1).sum::<f64>() - s.p).abs() < 1e-12);
+        }
+        let e = scorer.explain(&held, &["Underground Sea".to_string(), "Polluted Delta".to_string(), "Dark Ritual".to_string()]);
+        let on_wraith: Vec<&str> = e.stages.iter().find(|s| s.step == Some(1)).expect("as above").found.iter().flat_map(|(f, _)| f.iter().map(String::as_str)).collect();
+        assert!(on_wraith.contains(&"Polluted Delta") && on_wraith.contains(&"Dark Ritual"), "{on_wraith:?}");
+        assert!(e.hits.contains(&("Dark Ritual".to_string(), 4)), "{:?}", e.hits);
     }
 
     #[test]
