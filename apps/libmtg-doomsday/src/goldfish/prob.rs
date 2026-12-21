@@ -144,6 +144,12 @@ pub struct Prob {
     /// Set while [`Prob::completing_by_turn`] walks ahead: the classes, `acquire` and
     /// result so far.
     framing: Option<(Vec<Class>, usize, Vec<Class>)>,
+    /// While explaining: the step (as in `dig::Stage`) after which each drawn card in
+    /// hand was first seen there, and the cards drawn as one of a merged group.
+    came: HashMap<ObjId, (u32, Option<usize>)>,
+    /// Whether `came` is kept: it multiplies the positions of an explanation.
+    pub(crate) dated: bool,
+    merged: Vec<ObjId>,
     /// No class is merged with another at a draw: the check on [`Prob::relevant_here`].
     pub(crate) exhaustive: bool,
     standard_memo: HashMap<(u64, u8), bool>,
@@ -212,6 +218,9 @@ impl Prob {
             opening: hand_ids.clone(),
             outcomes,
             framing: None,
+            came: HashMap::new(),
+            dated: false,
+            merged: Vec::new(),
             exhaustive: false,
             standard_memo: HashMap::new(),
         };
@@ -432,6 +441,10 @@ impl Prob {
     }
 
     fn leave_hand(&mut self, id: ObjId, zone: Zone) {
+        if matches!(zone, Zone::Library) {
+            self.came.remove(&id);
+            self.merged.retain(|&m| m != id);
+        }
         self.state.rezone(id, zone);
         if let Some(i) = self.hand.iter().rposition(|&h| h == id) {
             self.hand.swap_remove(i);
@@ -573,11 +586,28 @@ impl Prob {
     fn value(&mut self) -> f64 {
         self.nodes += 1;
         let t = clock();
+        if self.tally.is_some() && !self.dated {
+            return self.value_tallied(hash(&self.key()));
+        }
+        if self.tally.is_some() {
+            // An ending tells when each card was drawn, so positions differ by it too.
+            let here = self.here();
+            let mut k = self.key();
+            k.push(SEP);
+            let mut when: Vec<[u8; 4]> = Vec::new();
+            for i in 0..self.hand.len() {
+                let id = self.hand[i];
+                if !self.opening.contains(&id) {
+                    let (turn, step) = *self.came.entry(id).or_insert(here);
+                    when.push([self.class(id), turn as u8, step.map_or(0, |s| 1 + s as u8), self.merged.contains(&id) as u8]);
+                }
+            }
+            when.sort_unstable();
+            k.extend(when.into_iter().flatten());
+            return self.value_tallied(hash(&k));
+        }
         let key = hash(&self.key());
         self.key_ns += nanos(t);
-        if self.tally.is_some() {
-            return self.value_tallied(key);
-        }
         if let Some(&v) = self.memo.get(&key) {
             return v;
         }
@@ -961,7 +991,11 @@ impl Prob {
             .filter(|&i| !self.outcomes || self.facts[i].look() == (g == LOCAL_LOOK))
             .max_by_key(|&i| self.lib[i].len())
             .expect("a merged class remains");
-        self.lib[class].pop().unwrap()
+        let id = self.lib[class].pop().unwrap();
+        if self.tally.is_some() {
+            self.merged.push(id);
+        }
+        id
     }
 
     fn lib_size(&self) -> usize {

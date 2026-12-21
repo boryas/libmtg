@@ -82,6 +82,9 @@ fn add(shares: &mut Shares, mark: usize, p: f64) {
 pub(super) struct Ending {
     meets: [bool; 4],
     used: Vec<String>,
+    /// The `used` cards with the turn and step each was drawn at; where no standard is
+    /// met, every drawn card that was told apart from a blank.
+    drew: Vec<(u32, Option<usize>, String)>,
     finish: Finish,
     /// A line that ended short drew a look: it casts none it draws.
     holding: bool,
@@ -96,6 +99,9 @@ pub struct Continuation {
     pub meets: [bool; 4],
     /// Drawn cards the play cannot do without (all it uses, if it can spare each).
     pub used: Vec<String>,
+    /// `used` with the turn and step (as in [`Stage`]) each card was drawn at. For a
+    /// continuation that meets nothing: every drawn card that could have mattered.
+    pub drew: Vec<(u32, Option<usize>, String)>,
     pub finish: Finish,
     /// The line ended short of the hit holding a look it drew and did not cast.
     pub holding: bool,
@@ -469,6 +475,9 @@ impl Scorer {
         p.det_checks = 0;
         p.over_budget = false;
         p.budget = budget;
+        p.dated = !coarse;
+        p.came.clear();
+        p.merged.clear();
         p.line = Some(line.to_vec());
         p.tally = Some(Tally { shares: Some(Vec::new()), singles: singles.to_vec(), ..Tally::default() });
         p.weight = 1.0;
@@ -539,9 +548,9 @@ impl Scorer {
 }
 
 fn continues(all: &mut Vec<Continuation>, hit: Option<(u32, Option<usize>)>, ending: &Ending, p: f64) {
-    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.finish == ending.finish && c.holding == ending.holding) {
+    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.drew == ending.drew && c.finish == ending.finish && c.holding == ending.holding) {
         Some(c) => c.p += p,
-        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), finish: ending.finish.clone(), holding: ending.holding, p }),
+        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), drew: ending.drew.clone(), finish: ending.finish.clone(), holding: ending.holding, p }),
     }
 }
 
@@ -669,6 +678,7 @@ impl Prob {
         // Drawn cards the outcome can spare are set aside, so the play shown is the
         // one that needs only the rest.
         let drawn: Vec<ObjId> = self.hand.iter().copied().filter(|id| !self.opening.contains(id)).collect();
+        let (came, merged) = (self.came.clone(), self.merged.clone());
         let mut spare: Vec<ObjId> = Vec::new();
         for &id in &drawn {
             self.leave_hand(id, Zone::Library);
@@ -699,9 +709,13 @@ impl Prob {
             names
         };
         let used = if hit || best.is_some() { names(self, &mut drawn.iter().copied().filter(|id| !spare.contains(id))) } else { Vec::new() };
+        let told = |id: &ObjId| if hit || best.is_some() { !spare.contains(id) } else { !merged.contains(id) };
+        let mut drew: Vec<(u32, Option<usize>, String)> = drawn.iter().filter(|id| told(id)).filter_map(|id| came.get(id).map(|&(turn, step)| (turn, step, self.said(*id)))).collect();
+        drew.sort();
         spare.iter().for_each(|&id| self.to_hand(id));
+        (self.came, self.merged) = (came, merged);
         let holding = !hit && drawn.iter().any(|&id| self.facts(id).look());
-        Ending { meets, used, finish, holding }
+        Ending { meets, used, drew, finish, holding }
     }
 
     /// Ways to pay a look. On a line the lands are played by its own steps, and a Petal
@@ -927,6 +941,17 @@ impl Prob {
         add(t.shares.as_mut().expect("inside an option"), i, weight);
     }
 
+    /// The turn, and the step of the line just done (`None` after the turn's draw).
+    pub(super) fn here(&self) -> (u32, Option<usize>) {
+        let line = self.line.as_deref().unwrap_or(&[]);
+        let passes = line[..self.at.min(line.len())].iter().filter(|s| **s == Step::Pass).count() as u32;
+        let step = match self.at.checked_sub(1).map(|i| &line[i]) {
+            Some(s) if *s != Step::Pass && self.turn - 1 <= passes => Some(self.at - 1),
+            _ => None,
+        };
+        (self.turn, step)
+    }
+
     /// [`Prob::value`] of an unsolved-or-solved position, its shares added to the tally
     /// at the current weight.
     pub(super) fn value_tallied(&mut self, key: u64) -> f64 {
@@ -939,12 +964,7 @@ impl Prob {
             let outer = self.tally.as_mut().expect("explaining").shares.replace(Vec::new());
             let weight = std::mem::replace(&mut self.weight, 1.0);
             let v = if self.casts_by_cutoff() {
-                let line = self.line.as_deref().unwrap_or(&[]);
-                let passes = line[..self.at.min(line.len())].iter().filter(|s| **s == Step::Pass).count() as u32;
-                let step = match self.at.checked_sub(1).map(|i| &line[i]) {
-                    Some(s) if *s != Step::Pass && self.turn - 1 <= passes => Some(self.at - 1),
-                    _ => None,
-                };
+                let (_, step) = self.here();
                 let singles = &self.tally.as_ref().expect("explaining").singles;
                 let mut found: Vec<String> = Vec::new();
                 let mut classes: Vec<Class> = Vec::new();
@@ -1456,6 +1476,14 @@ mod tests {
                 assert!((e.continuations.iter().filter(|c| c.hit.is_some()).map(|c| c.p).sum::<f64>() - p).abs() < 1e-9, "{l:?}");
                 let goal = if hit == Hit::Cast { 1 } else { 3 };
                 assert!(e.continuations.iter().all(|c| c.hit.is_none() || c.meets[goal]), "{l:?}");
+                for c in e.continuations.iter().filter(|c| c.hit.is_some()) {
+                    let mut drew: Vec<&String> = c.drew.iter().map(|d| &d.2).collect();
+                    drew.sort();
+                    assert!(!e.coarse);
+                    assert_eq!(drew, c.used.iter().collect::<Vec<_>>(), "{l:?}");
+                    let (turn, step) = c.hit.unwrap();
+                    assert!(c.drew.iter().all(|d| d.0 < turn || (d.0 == turn && (d.1.is_none() || step.is_some_and(|s| d.1 <= Some(s))))), "{l:?} {c:?}");
+                }
             }
         }
         // Asked for turn 1, a Ritual off the Ponder is short of it and certain for turn 2.
