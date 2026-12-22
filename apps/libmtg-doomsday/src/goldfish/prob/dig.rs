@@ -192,6 +192,8 @@ pub struct Answer {
     pub p: f64,
     /// The search stopped at its budget and `p` is a lower bound.
     pub at_least: bool,
+    /// Positions the search valued.
+    pub positions: u64,
 }
 
 /// [`Question::lines`] offers no more than this many.
@@ -453,7 +455,7 @@ impl Scorer {
         p.over_budget = false;
         p.line = Some(line.to_vec());
         let v = p.p_cast(self.on_play);
-        Answer { p: v, at_least: p.over_budget }
+        Answer { p: v, at_least: p.over_budget, positions: p.nodes }
     }
 
     /// What `line` sees when every look misses; `None` when it casts a tutor.

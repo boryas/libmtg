@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig32', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig33', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -239,7 +239,7 @@
     const setHTML = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
     let found = [];    // scored lines, best first
     let left = 0, gaveUp = 0;
-    let pass = 0;      // which of BUDGETS the search is on
+    let work = 0;      // positions valued over every line so far
     let skipped = [];  // lines given up on, each with the odds reached: a lower bound
     let round = 0;     // bumped whenever the question changes; late answers are dropped
 
@@ -280,18 +280,18 @@
     const BUDGETS = [300000, 3000000, 30000000];
     async function findLines(mine) {
       let todo = H.lines;
-      left = todo.length; gaveUp = 0; found = []; skipped = [];
+      left = todo.length; gaveUp = 0; found = []; skipped = []; work = 0;
       for (const budget of BUDGETS) {
-        pass = BUDGETS.indexOf(budget);
         const queue = [...todo], slow = [], reached = new Map();
         await Promise.all(pool.map(async (w) => {
           for (let line; mine === round && (line = queue.shift());) {
             const r = await w.ask('dig_score_web', ask({ line, budget }));
             if (mine !== round) return;
+            work += r.positions || 0;
             if (r.at_least) { slow.push(line); reached.set(line, r.p); continue; }
             left--;
             if (r.error) { $('handnote').textContent = r.error; continue; }
-            found.push({ line, p: r.p });
+            found.push({ line, p: r.p, positions: r.positions });
             found.sort((a, b) => b.p - a.p || a.line.length - b.line.length);
             if (!edited && found[0].line === line) show(line, r, mine);
             draw();
@@ -390,17 +390,17 @@
       drawLine();
     }
 
+    const big = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)} million` : Math.round(n).toLocaleString('en-US');
     const lineText = (line) => split(line).filter((t) => t.length).map((t, k) => `T${k + 1} ${t.map((s) => esc(label(s))).join(', ')}`).join(' · ');
     /// Where the search over lines stands, and the lines it gave up on.
     function status() {
       const total = H.lines.length, done = total - left - gaveUp;
       if (left) {
-        const slow = pass ? ` The ${left === 1 ? 'last one is' : `last ${left} are`} slow and ${left === 1 ? 'gets' : 'get'} ${pass === 1 ? 'ten' : 'a hundred'} times longer.` : '';
-        return `<div class="status"><div class="soft">Checked ${done} of ${total} lines.${slow}</div><div class="bar thin"><i style="width:${100 * done / total}%; background:var(--accent)"></i></div></div>`;
+        return `<div class="status"><div class="soft">Checked ${done} of ${total} lines, ${big(work)} positions so far.</div><div class="bar thin"><i style="width:${100 * done / total}%; background:var(--accent)"></i></div></div>`;
       }
-      if (!gaveUp) return `<p class="soft status">All ${total} lines checked.</p>`;
+      if (!gaveUp) return `<p class="soft status">All ${total} lines checked: ${big(work)} positions.</p>`;
       const rows = skipped.map((k, i) => `<li><button class="alt" data-skipped="${i}">${lineText(k.line)}</button> at least ${pct(k.p || 0)}</li>`).join('');
-      return `<div class="status"><div class="soft">Checked ${done} of ${total} lines. ${gaveUp === 1 ? 'One was' : `${gaveUp} were`} too slow to finish and ${gaveUp === 1 ? 'is' : 'are'} left out, so the best line could be ${gaveUp === 1 ? 'it' : 'one of them'}. Pick one to score it with no time limit.</div><ul class="skipped">${rows}</ul></div>`;
+      return `<div class="status"><div class="soft">Checked ${done} of ${total} lines, ${big(work)} positions. ${gaveUp === 1 ? 'One was' : `${gaveUp} were`} too slow to finish and ${gaveUp === 1 ? 'is' : 'are'} left out, so the best line could be ${gaveUp === 1 ? 'it' : 'one of them'}. Pick one to score it with no time limit.</div><ul class="skipped">${rows}</ul></div>`;
     }
 
     const STANDARDS = [[2, 'Turn 1, protected'], [0, 'Turn 1'], [3, 'Turn 2, protected'], [1, 'Turn 2']];
@@ -425,11 +425,12 @@
       }).join('');
       const hit = ladder.map((k) => D.odds[asked][k]);
       const none = hit.reduce((t, h) => t * (1 - h), 1);
+      const size = `<p class="calc">This line: ${now?.positions ? `${big(now.positions)} positions, ` : ''}${big(why.continuations.length)} different endings${why.coarse ? ' counted before the breakdown stopped' : ''}.</p>`;
       const sum = why.stages.length > 1 ? `<p class="calc">This line is the sum of its ✓ branches below: ${why.stages.map((st) => share(st.p)).join(' + ')}.</p>` : '';
       const product = !ladder.length ? '' : ladder.length === 1 ? `<p class="calc">Mulligan: a fresh ${ladder[0]} is sure <b>${pct(hit[0])}</b> of the time.</p>`
         : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>.</p>`;
       return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
-        ${sum}${product}
+        ${size}${sum}${product}
         ${H.outs.length ? '<p class="calc">One card short: only finishes that need a single card are counted, and one cantrip or cycler drawn on the way is cast when one card could still finish.</p>' : '<p class="calc">More than one card short: every finish of up to three cards is counted, and cantrips or cyclers drawn on the way are not cast.</p>'}
         ${why.coarse ? '<p class="calc">This line has too many branches to follow each one to its end. Its hits are complete; its misses are shown as one row, and the rows for the other goals are blank or lower bounds.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
@@ -689,14 +690,14 @@
       const next = step.do === 'end' ? prefix : [...prefix, step];
       const f = found.find((f) => { const l = norm(f.line); return step.do === 'end' ? same(l, next) : same(l.slice(0, next.length), next); });
       edited = true;
-      if (f) return show(f.line, { p: f.p, at_least: false });
+      if (f) return show(f.line, { p: f.p, at_least: false, positions: f.positions });
       turns = split(next); rescore(round);
     };
     // The page never gets shorter than what is on screen, so closing a branch or a redraw cannot move the view.
     const hold = () => { document.body.style.minHeight = `${Math.ceil(scrollY + innerHeight)}px`; };
     addEventListener('scroll', hold, { passive: true }); addEventListener('resize', hold);
     $('result').onclick = (e) => { const i = e.target.closest('[data-skipped]')?.dataset.skipped; if (i == null) return; edited = true; show(skipped[+i].line, null); };
-    $('linestatus').onclick = (e) => { if (e.target.id === 'best') { edited = false; show(found[0].line, { p: found[0].p, at_least: false }); } };
+    $('linestatus').onclick = (e) => { if (e.target.id === 'best') { edited = false; show(found[0].line, { p: found[0].p, at_least: false, positions: found[0].positions }); } };
 
     $('link').onclick = async () => {
       const url = `${location.origin}${location.pathname}#s=${await pack(Object.fromEntries(SHARED.map((k) => [k, S[k]])))}`;

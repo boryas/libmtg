@@ -470,7 +470,7 @@ mod dig_web {
                 }
                 s.as_mut().expect("just set").1.score(&ask.line, ask.budget)
             });
-            json!({ "p": a.p, "at_least": a.at_least })
+            json!({ "p": a.p, "at_least": a.at_least, "positions": a.positions })
         }))
     }
 
