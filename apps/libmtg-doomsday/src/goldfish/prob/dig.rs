@@ -952,7 +952,8 @@ impl Prob {
         self.searchable().into_iter().find(|&id| self.facts(id).is_land && self.facts(id).etb_surveil == 1)
     }
 
-    /// Why [`Step::Surveil`] of fetch `n` cannot be taken before step `next`.
+    /// Why [`Step::Surveil`] of fetch `n` cannot be taken before step `next`. A line that
+    /// ends on it passes the turn.
     fn surveil_problem(&self, n: &str, next: Option<&Step>) -> Option<&'static str> {
         if self.fetch_in_play(n).is_none() {
             Some("it is not in play")
@@ -960,7 +961,7 @@ impl Prob {
             Some("no surveil land is left in the library")
         } else if self.turn >= self.cutoff {
             Some("your last turn is over by then")
-        } else if next != Some(&Step::Pass) {
+        } else if next.is_some_and(|s| *s != Step::Pass) {
             Some("it has to be the last thing that turn")
         } else {
             None
@@ -1449,6 +1450,10 @@ mod tests {
         let p = ask(Hit::Cast, |q| q.scorer(&[]).drawing(false, 0).score(&l, 0)).p;
         let exact = 1.0 - miss(52, 6, 2);
         assert!((p - exact).abs() < 1e-9, "{p} {exact}");
+        let ends = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta")]);
+        assert_eq!(ask(Hit::Cast, |q| q.problems(&ends)), vec![None, None]);
+        let passed = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("pass", "")]);
+        assert_eq!(ask(Hit::Cast, |q| q.scorer(&[]).score(&ends, 0).p), ask(Hit::Cast, |q| q.scorer(&[]).score(&passed, 0).p));
         let mid_turn = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("cast", "Ponder")]);
         assert_eq!(ask(Hit::Cast, |q| q.problems(&mid_turn))[1].as_deref(), Some("it has to be the last thing that turn"));
         let then_ponder = [l, line(&[("cast", "Ponder")])].concat();
