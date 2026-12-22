@@ -340,7 +340,7 @@ pub fn keep_suggestion_web(hand_str: &str, play_draw: &str, keep_size: u32) -> S
 #[cfg(target_arch = "wasm32")]
 mod dig_web {
     use super::*;
-    use crate::goldfish::hand_table::{roles, HandTable, ROLES};
+    use crate::goldfish::hand_table::{packages, roles, HandTable, ROLES};
     use crate::goldfish::prob::dig::{outs_needed, Hit, Question, Scorer, Step};
     use libmtg_engine::CardDef;
     use serde::Deserialize;
@@ -442,7 +442,8 @@ mod dig_web {
             let odds = TABLE.with(|t| t.get_or_init(HandTable::new).odds(&counts));
             let unknown: Vec<&String> = deck.iter().map(|(n, _, _)| n).filter(|n| !catalog.contains_key(*n)).collect();
             let cards: Vec<Value> = deck.iter().map(|(n, q, _)| json!({ "name": n, "count": q, "role": ROLES[by_name[n]], "land": catalog.get(n).is_some_and(|d| d.is_land()) })).collect();
-            Ok(json!({ "total": total, "odds": odds, "unknown": unknown, "cards": cards }))
+            let packages: Vec<Vec<Value>> = (0..4).map(|rule| packages(&counts, rule).into_iter().map(|(hand, p)| json!({ "roles": hand.iter().map(|&r| ROLES[r]).collect::<Vec<_>>(), "p": p })).collect()).collect();
+            Ok(json!({ "total": total, "odds": odds, "packages": packages, "unknown": unknown, "cards": cards }))
         }))
     }
 

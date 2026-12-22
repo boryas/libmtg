@@ -201,6 +201,36 @@ pub fn reach(odds: &[f64; 8], from: usize, floor: usize) -> f64 {
     1.0 - (floor..from).map(|s| 1.0 - odds[s]).product::<f64>()
 }
 
+/// The minimal hands of rule `rule` that a list with `counts` can hold, each with P(a
+/// fresh seven contains it), likeliest first. Hands overlap, so the odds do not add up.
+pub fn packages(counts: &[usize; N], rule: usize) -> Vec<(Vec<usize>, f64)> {
+    fn go(need: &[(usize, usize)], counts: &[usize; N], rest: usize, left: usize, ways: f64) -> f64 {
+        let Some((&(role, k), more)) = need.split_first() else { return ways * binomial(rest, left) };
+        (k..=left.min(counts[role])).map(|j| go(more, counts, rest, left - j, ways * binomial(counts[role], j))).sum()
+    }
+    let total: usize = counts.iter().sum();
+    let mut out: Vec<(Vec<usize>, f64)> = CORES
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(r, _)| r.parse() == Ok(rule))
+        .filter_map(|(_, hand)| {
+            let hand: Vec<usize> = hand.bytes().map(|b| (b - b'a') as usize).collect();
+            let mut need: Vec<(usize, usize)> = Vec::new();
+            for &c in &hand {
+                match need.iter_mut().find(|n| n.0 == c) {
+                    Some(n) => n.1 += 1,
+                    None => need.push((c, 1)),
+                }
+            }
+            let rest = total - need.iter().map(|n| counts[n.0]).sum::<usize>();
+            let p = go(&need, counts, rest, 7, 1.0) / binomial(total, 7);
+            (p > 0.0).then_some((hand, p))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
 fn binomial(n: usize, k: usize) -> f64 {
     if k > n { 0.0 } else { (0..k).map(|i| (n - i) as f64 / (i + 1) as f64).product() }
 }
@@ -335,6 +365,11 @@ mod tests {
             deck.iter().for_each(|(n, q, _)| counts[roles[n]] += *q as usize);
             assert_eq!(counts.iter().sum::<usize>(), 60);
             let odds = table.odds(&counts);
+            for rule in 0..4 {
+                let packs = packages(&counts, rule);
+                assert!(packs.iter().all(|(_, p)| *p <= odds[rule][7] + 1e-12));
+                assert!(packs.iter().map(|(_, p)| p).sum::<f64>() >= odds[rule][7] - 1e-12);
+            }
             for (soon, late) in [(0, 1), (2, 3), (2, 0), (3, 1)] {
                 assert!((0..8).all(|s| odds[soon][s] <= odds[late][s] + 1e-12));
             }

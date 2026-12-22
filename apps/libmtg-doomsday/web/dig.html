@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig37', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig38', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -411,6 +411,16 @@
       if (r == null) return '<span class="tag miss">miss</span>';
       return `<span class="tag">${name}${r === 0 && c.meets[3] ? ', or turn 2 protected' : ''}</span>`;
     };
+    /// The sure hands of standard `r` for this list: each smallest set of cards that is one.
+    function packs(r) {
+      const all = D.packages?.[r] || [];
+      if (!all.length) return '';
+      const named = (role) => { const n = D.cards.filter((c) => c.role === role).map((c) => c.name); return n.length < 3 ? n.map(shown).join(' or ') : { 'Polluted Delta': 'a fetchland', Ponder: 'a one-mana cantrip' }[role] || `${shown(n[0])} or ${n.length - 1} like it`; };
+      const text = (roles) => [...new Set(roles)].map((x) => { const k = roles.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(named(x)); }).join(' + ');
+      const rows = all.slice(0, 15).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.roles)}</td><td class="p">${k.roles.length}</td></tr>`).join('');
+      const rest = all.length > 15 ? `<tr><td></td><td colspan="2" class="soft">${all.length - 15} rarer sets</td></tr>` : '';
+      return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th><th>Cards needed</th></tr>${rows}${rest}</table></div><p class="calc">A hand is sure when it holds one of these sets. A set of k cards survives a mulligan to k. Sets overlap, so the odds do not add up.</p></details>`;
+    }
     /// The line's odds by each standard, summed over its continuations, beside the mulligan's.
     function outcomes() {
       if (!fresh()) return '<p class="soft">Working out how this line’s games end…</p>';
@@ -430,7 +440,7 @@
       const product = !ladder.length ? '' : ladder.length === 1 ? `<p class="calc">Mulligan: a fresh ${ladder[0]} is sure <b>${pct(hit[0])}</b> of the time.</p>`
         : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>.</p>`;
       return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
-        ${size}${sum}${product}
+        ${size}${sum}${product}${packs(asked)}
         ${H.outs.length ? '<p class="calc">One card short: only finishes that need a single card are counted, and one cantrip or cycler drawn on the way is cast when one card could still finish.</p>' : '<p class="calc">More than one card short: every finish of up to three cards is counted, and cantrips or cyclers drawn on the way are not cast.</p>'}
         ${why.coarse ? '<p class="calc">This line has too many branches to follow each one to its end. Its hits are complete; its misses are shown as one row, and the rows for the other goals are blank or lower bounds.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
@@ -674,6 +684,7 @@
     $('counts').onchange = fromCounts;
     $('deal').onclick = deal;
     $('missing').onchange = () => { drawGoal(); deal(); };
+    $('result').addEventListener('toggle', (e) => { if (e.target.dataset?.key === 'packs') e.target.open ? opened.add('packs') : opened.delete('packs'); }, true);
     $('turns').addEventListener('toggle', (e) => { if (e.target.dataset?.more) { e.target.open ? moreOpen.add(+e.target.dataset.more) : moreOpen.delete(+e.target.dataset.more); return; } const k = e.target.dataset?.key; if (k) e.target.open ? opened.add(k) : opened.delete(k); }, true);
     $('usepaste').onclick = usePaste; $('paste').onkeydown = (e) => { if (e.key === 'Enter') usePaste(); };
     $('clear').onclick = () => { S.hand = []; S.bottom = []; ignore.clear(); loadHand(); };
