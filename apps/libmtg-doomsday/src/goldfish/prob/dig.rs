@@ -262,8 +262,13 @@ impl Question<'_> {
         let bottom: Vec<String> = self.bottom.iter().map(|c| if ignore.contains(c) { INERT.to_string() } else { c.clone() }).collect();
         let prob = |outcomes| Prob::for_hit(self.catalog, self.hand, &library, &bottom, self.cutoff, hit.clone(), outcomes);
         let short = !self.outs().is_empty();
-        let mut scorer = Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play }.drawing(short, if short { DRAWN_LOOKS } else { 0 });
-        (scorer.prob.land_looks, scorer.detail.land_looks) = (self.land_looks, self.land_looks);
+        let build = |singles_only, drawn_cap| {
+            let mut scorer = Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play, wide: None }.drawing(singles_only, drawn_cap);
+            (scorer.prob.land_looks, scorer.detail.land_looks) = (self.land_looks, self.land_looks);
+            scorer
+        };
+        let mut scorer = build(short, if short { DRAWN_LOOKS } else { 0 });
+        scorer.wide = short.then(|| Box::new(build(false, 0)));
         scorer
     }
 
@@ -448,20 +453,36 @@ pub struct Scorer {
     /// `prob` with [`Prob::outcomes`]: slower, and what [`Scorer::explain`] runs on.
     detail: Prob,
     on_play: bool,
+    /// Set where the hand is one card short: the same hand with finishes of several drawn
+    /// cards counted and no drawn look cast. Both are lower bounds, and a line is worth
+    /// the larger.
+    wide: Option<Box<Scorer>>,
 }
 
 impl Scorer {
-    /// Sets [`Prob::singles_only`] and how many drawn looks may be cast; [`Question::scorer`]
-    /// picks both by whether the hand is one card short.
+    /// Sets [`Prob::singles_only`] and how many drawn looks may be cast, and drops
+    /// [`Scorer::wide`]; [`Question::scorer`] picks both by whether the hand is one card short.
     pub fn drawing(mut self, singles_only: bool, drawn_cap: usize) -> Scorer {
+        self.wide = None;
         for p in [&mut self.prob, &mut self.detail] {
             (p.singles_only, p.drawn_cap) = (singles_only, drawn_cap);
         }
         self
     }
 
-    /// P(hit) of `line`, giving up past `budget` positions (0: never).
+    /// P(hit) of `line`, giving up past `budget` positions (0: never) in either search.
     pub fn score(&mut self, line: &[Step], budget: u64) -> Answer {
+        let own = self.score_own(line, budget);
+        match &mut self.wide {
+            Some(wide) => {
+                let other = wide.score_own(line, budget);
+                Answer { p: own.p.max(other.p), at_least: own.at_least || other.at_least, positions: own.positions + other.positions }
+            }
+            None => own,
+        }
+    }
+
+    fn score_own(&mut self, line: &[Step], budget: u64) -> Answer {
         let p = &mut self.prob;
         p.memo.clear();
         p.nodes = 0;
@@ -488,6 +509,12 @@ impl Scorer {
     /// [`Scorer::score`] with no budget, split up. `singles` are the single-card outs.
     /// Past `budget` positions (0: never) the split is [`Explanation::coarse`].
     pub fn explain(&mut self, line: &[Step], singles: &[String], budget: u64) -> Explanation {
+        let own = self.score_own(line, budget).p;
+        if let Some(wide) = &mut self.wide {
+            if wide.score_own(line, budget).p > own {
+                return wide.explain(line, singles, budget);
+            }
+        }
         let fine = self.explain_on(line, singles, budget, false);
         if !self.detail.over_budget {
             return fine;
@@ -1602,17 +1629,37 @@ mod tests {
         }
     }
 
+    fn turbo() -> Vec<(String, i32, String)> {
+        [
+            ("Cavern of Souls", 1), ("Island", 1), ("Marsh Flats", 1), ("Misty Rainforest", 1), ("Polluted Delta", 4), ("Scalding Tarn", 2), ("Swamp", 1),
+            ("Undercity Sewers", 1), ("Underground Sea", 4), ("Street Wraith", 3), ("Thassa's Oracle", 2), ("Brainstorm", 4), ("Consider", 1), ("Dark Ritual", 4),
+            ("Daze", 3), ("Doomsday", 4), ("Duress", 1), ("Edge of Autumn", 2), ("Flow State", 4), ("Force of Will", 4), ("Personal Tutor", 2), ("Ponder", 4),
+            ("Thoughtseize", 3), ("Lion's Eye Diamond", 1), ("Lotus Petal", 2),
+        ].map(|(n, k)| (n.to_string(), k, "main".to_string())).to_vec()
+    }
+
+    /// The one card that completes this hand alone is a Tutor, two copies; Doomsday with
+    /// a Ritual is likelier, and a search that counts single cards only never sees it.
+    #[test]
+    fn a_hand_one_card_short_is_worth_its_finishes_of_two_drawn_cards() {
+        let (catalog, deck) = (build_catalog(), turbo());
+        let hand = ["Ponder", "Flow State", "Lotus Petal", "Lion's Eye Diamond", "Polluted Delta", "Force of Will", "Daze"].map(String::from);
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Cast, land_looks: false };
+        assert!(!q.outs().is_empty());
+        let l = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder"), ("pass", ""), ("cast", "Flow State")]);
+        let focused = q.scorer(&[]).drawing(true, DRAWN_LOOKS).score(&l, 0).p;
+        let wide = q.scorer(&[]).drawing(false, 0).score(&l, 0).p;
+        assert!(wide > focused + 0.1, "{wide} {focused}");
+        assert_eq!(q.scorer(&[]).score(&l, 0).p, wide);
+        assert!((q.scorer(&[]).explain(&l, &[], 0).p - wide).abs() < 1e-12);
+    }
+
     /// With protection asked for and hardly a blank in the list, the cards merged at a draw
     /// are mostly counters and discard. Drawn as themselves they would protect every hit.
     #[test]
     fn a_merged_card_is_drawn_as_a_blank() {
         let catalog = build_catalog();
-        let deck: Vec<(String, i32, String)> = [
-            ("Cavern of Souls", 1), ("Island", 1), ("Marsh Flats", 1), ("Misty Rainforest", 1), ("Polluted Delta", 4), ("Scalding Tarn", 2), ("Swamp", 1),
-            ("Undercity Sewers", 1), ("Underground Sea", 4), ("Street Wraith", 3), ("Thassa's Oracle", 2), ("Brainstorm", 4), ("Consider", 1), ("Dark Ritual", 4),
-            ("Daze", 3), ("Doomsday", 4), ("Duress", 1), ("Edge of Autumn", 2), ("Flow State", 4), ("Force of Will", 4), ("Personal Tutor", 2), ("Ponder", 4),
-            ("Thoughtseize", 3), ("Lion's Eye Diamond", 1), ("Lotus Petal", 2),
-        ].map(|(n, k)| (n.to_string(), k, "main".to_string())).to_vec();
+        let deck = turbo();
         let hand = ["Misty Rainforest", "Polluted Delta", "Swamp", "Doomsday", "Personal Tutor", "Ponder", "Thoughtseize"].map(String::from);
         let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Protected, land_looks: true };
         // Ponder with the turn's only land, so a Petal it finds leaves nothing for Thoughtseize.
@@ -1620,7 +1667,7 @@ mod tests {
         let exact = q.scorer(&[]).drawing(false, 0).score(&l, 0).p;
         let singles = q.scorer(&[]).drawing(true, 0).score(&l, 0).p;
         assert!(singles <= exact + 1e-12, "{singles} {exact}");
-        let e = q.scorer(&[]).explain(&l, &[], 0);
+        let e = q.scorer(&[]).drawing(true, DRAWN_LOOKS).explain(&l, &[], 0);
         assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).chain(c.finish.iter().map(|f| &f.1)).any(|n| n.contains(INERT))));
         // What a drawn look found is told from what the turn's draw gave.
         let brainstorm = e.continuations.iter().find(|c| c.via == ["Brainstorm"] && c.used.len() == 3).expect("Brainstorm drawn and cast");
@@ -1628,7 +1675,7 @@ mod tests {
         // Without land_looks, Edge of Autumn is cycled in a finish but never to dig.
         assert!(e.continuations.iter().any(|c| c.via == ["Edge of Autumn"]));
         let kept = Question { land_looks: false, ..q };
-        let k = kept.scorer(&[]).explain(&l, &[], 0);
+        let k = kept.scorer(&[]).drawing(true, DRAWN_LOOKS).explain(&l, &[], 0);
         assert!(k.p < e.p && k.continuations.iter().all(|c| c.via != ["Edge of Autumn"]));
         assert!(k.continuations.iter().any(|c| c.finish.iter().any(|f| f.1 == "cycle Edge of Autumn")));
         // One Ritual is enough with both lands untapped, so a play that has one needs nothing else it drew.
