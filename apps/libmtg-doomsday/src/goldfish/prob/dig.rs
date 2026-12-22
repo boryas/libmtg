@@ -87,6 +87,7 @@ pub(super) struct Ending {
     drew: Vec<Drawn>,
     finish: Finish,
     via: Vec<String>,
+    cast_at: Option<(u32, Option<usize>)>,
     /// A line that ended short drew a look: it casts none it draws.
     holding: bool,
 }
@@ -104,8 +105,10 @@ pub struct Continuation {
     /// continuation that meets nothing: every drawn card that could have mattered.
     pub drew: Vec<Drawn>,
     pub finish: Finish,
-    /// The cards of `used` that were looks drawn and cast on the way, not part of the play.
+    /// The looks drawn and cast on the way.
     pub via: Vec<String>,
+    /// Where the first of `via` was cast: the turn and step (as in [`Stage`]) it followed.
+    pub cast_at: Option<(u32, Option<usize>)>,
     /// The line ended short of the hit holding a look it drew and did not cast.
     pub holding: bool,
     pub p: f64,
@@ -570,9 +573,9 @@ impl Scorer {
 }
 
 fn continues(all: &mut Vec<Continuation>, hit: Option<(u32, Option<usize>)>, ending: &Ending, p: f64) {
-    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.drew == ending.drew && c.finish == ending.finish && c.via == ending.via && c.holding == ending.holding) {
+    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.drew == ending.drew && c.finish == ending.finish && c.via == ending.via && c.cast_at == ending.cast_at && c.holding == ending.holding) {
         Some(c) => c.p += p,
-        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), drew: ending.drew.clone(), finish: ending.finish.clone(), via: ending.via.clone(), holding: ending.holding, p }),
+        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), drew: ending.drew.clone(), finish: ending.finish.clone(), via: ending.via.clone(), cast_at: ending.cast_at, holding: ending.holding, p }),
     }
 }
 
@@ -767,8 +770,8 @@ impl Prob {
             let casts: Finish = self.cast_drawn.iter().map(|&(id, turn)| (turn, if self.facts(id).free_cycle { format!("cycle {}", self.said(id)) } else { self.said(id) })).collect();
             finish.splice(0..0, casts);
         }
-        let via = if finish.is_empty() { Vec::new() } else { names(self, &mut cast.iter().copied()) };
-        Ending { meets, used, drew, finish, via, holding }
+        let via = names(self, &mut cast.iter().copied());
+        Ending { meets, used, drew, finish, via, cast_at: self.cast_here.first().copied(), holding }
     }
 
     /// Ways to pay a look. On a line the lands are played by its own steps, and a Petal

@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig40', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig41', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -420,7 +420,10 @@
       const BLUE = ['Personal Tutor', 'Ponder', 'Flow State', 'Force of Will', 'Daze', 'Murktide Regent'].filter((r) => cards(r).length);
       const BLACK = ['Underground Sea', 'Undercity Sewers', 'Swamp', 'Polluted Delta'];
       const slot = (roles) => roles.length > 2 && roles.every((r) => BLUE.includes(r)) ? 'a blue card' : roles.length > 2 && roles.every((r) => BLACK.includes(r)) ? 'a black land' : roles.map(named).join(' or ');
-      const text = (slots) => { const said = slots.map(slot); return [...new Set(said)].map((x) => { const k = said.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(x); }).join(' + '); };
+      // Read in the order played: the payoff, its mana, lands, then protection with what it pitches.
+      const ORDER = ['Doomsday', 'Personal Tutor', 'Dark Ritual', 'Cabal Ritual', "Lion's Eye Diamond", 'Lotus Petal', 'Underground Sea', 'Undercity Sewers', 'Island', 'Swamp', 'Cavern of Souls', 'Polluted Delta', 'Ponder', 'Flow State', 'Street Wraith', 'Edge of Autumn', 'Thoughtseize', 'Daze', 'Force of Will'];
+      const rank = (roles) => slot(roles) === 'a blue card' ? ORDER.length : Math.min(...roles.map((r) => ORDER.indexOf(r)).filter((i) => i >= 0), ORDER.length);
+      const text = (slots) => { const said = slots.slice().sort((a, b) => rank(a) - rank(b)).map(slot); return [...new Set(said)].map((x) => { const k = said.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(x); }).join(' + '); };
       const rows = all.slice(0, 15).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.slots)}</td><td class="p">${k.slots.length}</td></tr>`).join('');
       const rest = all.length > 15 ? `<tr><td></td><td colspan="2" class="soft">${all.length - 15} rarer sets</td></tr>` : '';
       return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th><th>Cards needed</th></tr>${rows}${rest}</table></div><p class="calc">A hand is sure when it holds one of these sets, with any one of the cards named for each place. A set of k cards survives a mulligan to k. A seven can hold several sets, so the odds do not add up.</p></details>`;
@@ -571,43 +574,55 @@
         const cls = st ? '' : 'miss';
         return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">${st ? 'Needed' : 'Drew'}</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${st ? hits(list, st) : misses(list)}</table></div></details>`;
       };
-      const done = (st) => group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'Doomsday certain', st);
-      const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`) : '';
+      const at = (pos, st) => pos && pos[0] === st.turn && pos[1] === st.step;
+      const mass = (list) => list.reduce((t, c) => t + c.p, 0);
+      const done = (st, list, pre) => group(`${pre}${st.turn}-${st.step}`, list, 'Doomsday certain', st);
+      const short = (list, pre) => list.length ? group(`${pre}end`, list, `short of turn ${S.turn}${S.protect ? ' protected' : ''}`) : '';
       const passAt = line.findIndex((s) => s.do === 'pass');
       // The line in order: plain rows, and a fork wherever some draws make Doomsday certain.
       const items = [];
-      const fork = (st) => { if (st) items.push({ fork: st }); };
+      const fork = (st) => { if (stages) items.push({ fork: st }); };
       turns.slice(0, S.turn).forEach((t, k) => {
         const from = k ? passAt + 1 : 0;
         items.push({ html: `<div class="turnhead">Turn ${k + 1}</div>` });
-        if (k || S.draw) { items.push({ html: `<div class="row"><span class="step draw">Draw for the turn</span></div>`, play: true }); fork(stages?.find((st) => st.step == null && st.turn === k + 1)); }
+        if (k || S.draw) { items.push({ html: `<div class="row"><span class="step draw">Draw for the turn</span></div>`, play: true }); fork({ turn: k + 1, step: null }); }
         t.forEach((s, i) => {
           const idx = from + i;
           const why = bad[idx];
           const idle = stages && s.do === 'cast' && !why && !stages.some((st) => st.step == null ? st.turn > k + 1 : st.step >= idx);
           const see = s.do === 'surveil' ? ' <span class="soft">&nbsp;keep or bin the top card</span>' : s.do === 'cast' && SEES[s.card] ? ` <span class="soft">&nbsp;${SEES[s.card]}</span>` : '';
           items.push({ html: `<div class="row"><span class="step ${why ? 'bad' : ''}">${esc(label(s))}${see}${why ? `&nbsp;<span class="soft">(skipped: ${esc(why)})</span>` : ''}${idle ? '&nbsp;<span class="soft" title="No game becomes certain at or after this step.">(adds nothing here)</span>' : ''}</span>${alts(idx, 'or ')}</div>`, play: true });
-          fork(stages?.find((st) => st.step === idx));
+          fork({ turn: k + 1, step: idx });
         });
         // The turn's last row: the pass and what could be done before it, or the line's end and how it could go on.
         if (!k && passAt >= 0) items.push({ html: `<div class="row"><span class="step draw">Pass the turn</span>${alts(passAt, 'or first ')}</div>` });
         else if ((k === 1) === (passAt >= 0)) items.push({ html: `<div class="row">${alts(line.length, 'or go on with ')}</div>` });
       });
-      let unmet = 1;
-      const tree = (from) => {
+      // The games in `list` from item `from` on. Those that cast a cantrip or cycler they drew leave
+      // the rest at that point as a branch of their own (`pre` names it), which is not split again.
+      const tree = (from, list, unmet, pre) => {
         let html = '';
         for (let i = from; i < items.length; i++) {
           const st = items[i].fork;
-          if (!st) { html += items[i].html; continue; }
-          unmet -= st.p;
-          const key = `go-${st.turn}-${st.step}`;
+          if (!st) { html += pre && !items[i].play ? '' : items[i].html; continue; }
+          const hit = list.filter((c) => at(c.hit, st) && (pre || !at(c.cast_at, st)));
+          const cast = pre ? [] : list.filter((c) => at(c.cast_at, st));
+          if (!hit.length && !cast.length) continue;
+          unmet -= mass(hit) + mass(cast);
+          if (hit.length) html += done(st, hit, pre);
+          if (cast.length) {
+            const key = `cast-${st.turn}-${st.step}`, looks = [...new Set(cast.flatMap((c) => c.via))];
+            html += `<details class="branch go" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(mass(cast))}</b> a cantrip or cycler drawn by now is cast</summary><div class="rows"><div class="row"><span class="step">Cast or cycle ${esc(any(looks))}</span></div>${tree(i, cast, mass(cast), `${key}-`)}</div></details>`;
+          }
+          const rest = list.filter((c) => !hit.includes(c) && !cast.includes(c));
           // The last fork's other side is the line's end, shown beside it.
-          if (!items.slice(i + 1).some((x) => x.play || x.fork)) { html += done(st); continue; }
-          return html + done(st) + `<details class="branch go" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(unmet)}</b> not yet, so the line goes on</summary><div class="rows">${tree(i + 1)}</div></details>`;
+          if (!items.slice(i + 1).some((x) => x.play || (x.fork && rest.some((c) => at(c.hit, x.fork) || (!pre && at(c.cast_at, x.fork)))))) return html + short(rest, pre);
+          const key = `${pre}go-${st.turn}-${st.step}`;
+          return html + `<details class="branch go" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(unmet)}</b> not yet, so the line goes on</summary><div class="rows">${tree(i + 1, rest, unmet, pre)}</div></details>`;
         }
-        return html + (stages ? short() : `<div class="branch pending"><span class="soft">Working out where this line hits and misses…</span></div>`);
+        return html + (stages ? short(list.filter((c) => !c.hit), pre) : `<div class="branch pending"><span class="soft">Working out where this line hits and misses…</span></div>`);
       };
-      setHTML($('turns'), `<div class="rows">${tree(0)}</div>`);
+      setHTML($('turns'), `<div class="rows">${tree(0, stages ? why.continuations : [], 1, '')}</div>`);
       const best = found[0] && !same(norm(found[0].line), line) ? `<button id="best">Back to the best line, ${pct(found[0].p)}</button> ` : '';
       $('linestatus').innerHTML = best;
     }
