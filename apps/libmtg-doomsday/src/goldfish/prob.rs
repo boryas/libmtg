@@ -153,6 +153,13 @@ pub struct Prob {
     /// No class is merged with another at a draw: the check on [`Prob::relevant_here`].
     pub(crate) exhaustive: bool,
     standard_memo: HashMap<(u64, u8), bool>,
+    /// Only a card that completes the hand alone is told apart from a blank, so the value
+    /// is a lower bound: completions of two cards or more count as misses.
+    pub(crate) singles_only: bool,
+    /// How many looks drawn along a line may be cast (see [`Prob::follow`]).
+    pub(crate) drawn_cap: usize,
+    /// The drawn looks cast so far, with the turn of each.
+    cast_drawn: Vec<(ObjId, u32)>,
 }
 
 impl Prob {
@@ -223,6 +230,9 @@ impl Prob {
             merged: Vec::new(),
             exhaustive: false,
             standard_memo: HashMap::new(),
+            singles_only: false,
+            drawn_cap: 0,
+            cast_drawn: Vec::new(),
         };
         for &id in hand_ids.iter().chain(&lib_ids).chain(&bottom_ids) {
             let c = p.classify(id);
@@ -394,7 +404,7 @@ impl Prob {
         k.extend(self.lib.iter().map(|v| v.len() as u8));
         k.push(self.bottom.len() as u8);
         if self.line.is_some() {
-            k.extend([SEP, self.at as u8]);
+            k.extend([SEP, self.at as u8, self.cast_drawn.len() as u8]);
         }
         k
     }
@@ -750,8 +760,15 @@ impl Prob {
             Some(DigShape::DigTake { take, .. }) => take,
             _ => 1,
         };
-        let looks: u32 = self.looks.iter().filter(|id| self.hand.contains(id)).map(|&id| takes(self.facts(id))).sum();
+        let looks: u32 = self.live_looks().into_iter().map(|id| takes(self.facts(id))).sum();
         looks as usize + (self.cutoff - self.turn) as usize
+    }
+
+    /// The looks in hand that can still be cast: the opening hand's, and drawn ones while
+    /// fewer than [`Prob::drawn_cap`] have been.
+    pub(super) fn live_looks(&self) -> Vec<ObjId> {
+        let drawn = self.cast_drawn.len() < self.drawn_cap;
+        self.hand.iter().copied().filter(|id| self.looks.contains(id) || (drawn && !self.opening.contains(id) && self.facts(*id).look())).collect()
     }
 
     fn lib_classes(&self) -> Vec<Class> {
@@ -813,7 +830,8 @@ impl Prob {
         }
     }
 
-    /// [`Prob::completing`] for the hit and, under [`Prob::outcomes`], each standard.
+    /// [`Prob::completing`] for the hit and, under [`Prob::outcomes`], each standard; and
+    /// the looks worth casting if drawn (see [`Prob::worth_casting`]).
     fn completing_here(&mut self, classes: &[Class], acquire: usize, rel: &mut Vec<Class>) {
         let standards = if self.outcomes { 4 } else { 0 };
         for standard in std::iter::once(None).chain((0..standards).map(Some)) {
@@ -823,6 +841,46 @@ impl Prob {
                 }
             }
         }
+        if self.cast_drawn.len() < self.drawn_cap {
+            for &c in classes {
+                if self.cf(c).look() && !rel.contains(&c) && !self.lib[c as usize].is_empty() {
+                    let id = self.draw_class(c);
+                    let worth = self.worth_casting(id);
+                    self.undraw(id);
+                    if worth {
+                        rel.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether some single card still completes the hand once the look `id` in hand has
+    /// been paid for. A drawn look is cast only then, which leaves out a cast that could
+    /// pay off through two cards or more.
+    pub(super) fn worth_casting(&mut self, id: ObjId) -> bool {
+        let f = self.facts(id).clone();
+        let ways: Vec<Vec<Pay>> = if f.sac_cycle {
+            if self.lands_in_play().is_empty() { vec![] } else { vec![vec![]] }
+        } else if f.free_cycle {
+            vec![vec![]]
+        } else {
+            self.payments(&f.mana_cost)
+        };
+        let classes: Vec<Class> = (1..self.lib.len()).filter(|&i| !self.lib[i].is_empty()).map(|i| i as Class).collect();
+        ways.iter().any(|pays| {
+            self.with_payment(pays, |p| {
+                p.to_graveyard(id);
+                let found = classes.iter().any(|&c| {
+                    let card = p.draw_class(c);
+                    let hit = p.reaches(None);
+                    p.undraw(card);
+                    hit
+                });
+                p.to_hand(id);
+                found
+            })
+        })
     }
 
     /// A position of [`Prob::walk`], for [`Prob::completing_by_turn`].
@@ -868,6 +926,9 @@ impl Prob {
             if hit {
                 rel.push(c);
             }
+        }
+        if self.singles_only {
+            return rel;
         }
         let rest: Vec<Class> = classes.iter().copied().filter(|c| !rel.contains(c)).collect();
         let mut hits: Vec<Class> = Vec::new();
@@ -935,12 +996,13 @@ impl Prob {
         self.completing_by_turn(&classes, acquire, &mut rel);
         // Mana a look still in hand could be paid with: Petals, and lands while a drop
         // remains this turn or a later turn is still to come.
-        let look_in_hand = self.looks.iter().any(|id| self.hand.contains(id) && !self.facts(*id).free_cycle);
+        let look_in_hand = self.live_looks().into_iter().any(|id| !self.facts(id).free_cycle);
         if look_in_hand {
             let drop_possible = !self.spent.land_drop_used || self.turn < self.cutoff;
             for &c in &classes {
                 let f = self.cf(c);
-                if !rel.contains(&c) && (f.petal || (f.is_land && f.any_mana && drop_possible)) {
+                // A line plays only the lands it names, so under `singles_only` a drawn land pays for nothing.
+                if !rel.contains(&c) && (f.petal || (f.is_land && f.any_mana && drop_possible && !(self.singles_only && self.line.is_some()))) {
                     rel.push(c);
                 }
             }
@@ -1001,7 +1063,9 @@ impl Prob {
         let class = (0..self.lib.len())
             .filter(|&i| !self.lib[i].is_empty() && !rel.iter().any(|&(r, _)| r as usize == i))
             .filter(|&i| !self.outcomes || self.facts[i].look() == (g == LOCAL_LOOK))
-            .max_by_key(|&i| self.lib[i].len())
+            // Under `singles_only` the merged cards are not alike: the one drawn is of the
+            // kind that does least.
+            .max_by_key(|&i| (i == BLANK as usize || self.defence_only.contains(&(i as Class)), self.lib[i].len()))
             .expect("a merged class remains");
         let id = self.lib[class].pop().unwrap();
         if self.tally.is_some() {

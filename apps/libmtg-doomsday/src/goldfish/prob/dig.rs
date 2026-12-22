@@ -112,6 +112,9 @@ pub struct Continuation {
 /// holds what has no turn of its own (protection kept, a discard spell fitted in).
 pub type Finish = Vec<(u32, String)>;
 
+/// A hand one card short casts up to this many of the looks it draws.
+pub const DRAWN_LOOKS: usize = 1;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stage {
     pub turn: u32,
@@ -244,7 +247,8 @@ impl Question<'_> {
         };
         let bottom: Vec<String> = self.bottom.iter().map(|c| if ignore.contains(c) { INERT.to_string() } else { c.clone() }).collect();
         let prob = |outcomes| Prob::for_hit(self.catalog, self.hand, &library, &bottom, self.cutoff, hit.clone(), outcomes);
-        Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play }
+        let short = !self.outs().is_empty();
+        Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play }.drawing(short, if short { DRAWN_LOOKS } else { 0 })
     }
 
     /// Per step, why it cannot be done when every card drawn is a blank.
@@ -430,6 +434,15 @@ pub struct Scorer {
 }
 
 impl Scorer {
+    /// Sets [`Prob::singles_only`] and how many drawn looks may be cast; [`Question::scorer`]
+    /// picks both by whether the hand is one card short.
+    pub fn drawing(mut self, singles_only: bool, drawn_cap: usize) -> Scorer {
+        for p in [&mut self.prob, &mut self.detail] {
+            (p.singles_only, p.drawn_cap) = (singles_only, drawn_cap);
+        }
+        self
+    }
+
     /// P(hit) of `line`, giving up past `budget` positions (0: never).
     pub fn score(&mut self, line: &[Step], budget: u64) -> Answer {
         let p = &mut self.prob;
@@ -729,13 +742,19 @@ impl Prob {
             names.sort();
             names
         };
-        let used = if hit || best.is_some() { names(self, &mut drawn.iter().copied().filter(|id| !spare.contains(id))) } else { Vec::new() };
+        let cast: Vec<ObjId> = self.cast_drawn.iter().map(|c| c.0).collect();
+        let used = if hit || best.is_some() { names(self, &mut drawn.iter().chain(&cast).copied().filter(|id| !spare.contains(id))) } else { Vec::new() };
         let told = |id: &ObjId| if hit || best.is_some() { !spare.contains(id) } else { !merged.contains(id) };
-        let mut drew: Vec<(u32, Option<usize>, String)> = drawn.iter().filter(|id| told(id)).filter_map(|id| came.get(id).map(|&(turn, step)| (turn, step, self.said(*id)))).collect();
+        let mut drew: Vec<(u32, Option<usize>, String)> = drawn.iter().chain(&cast).filter(|id| told(id)).filter_map(|id| came.get(id).map(|&(turn, step)| (turn, step, self.said(*id)))).collect();
         drew.sort();
         spare.iter().for_each(|&id| self.to_hand(id));
         (self.came, self.merged) = (came, merged);
         let holding = !hit && drawn.iter().any(|&id| self.facts(id).look());
+        let mut finish = finish;
+        if !finish.is_empty() {
+            let casts: Finish = self.cast_drawn.iter().map(|&(id, turn)| (turn, if self.facts(id).free_cycle { format!("cycle {}", self.said(id)) } else { self.said(id) })).collect();
+            finish.splice(0..0, casts);
+        }
         Ending { meets, used, drew, finish, holding }
     }
 
@@ -807,6 +826,39 @@ impl Prob {
     pub(super) fn follow(&mut self) -> f64 {
         let at = self.at;
         let step = self.line.as_ref().and_then(|l| l.get(at)).cloned();
+        // Before the line's next step, a look drawn along the way may be cast instead.
+        let mut drawn: Vec<ObjId> = Vec::new();
+        if self.cast_drawn.len() < self.drawn_cap {
+            for id in self.live_looks() {
+                let f = self.facts(id);
+                let payable = if f.sac_cycle { !self.lands_in_play().is_empty() } else { f.free_cycle || !self.payments(&f.mana_cost).is_empty() };
+                if payable && !self.looks.contains(&id) && !drawn.iter().any(|&d| self.class(d) == self.class(id)) && self.worth_casting(id) {
+                    drawn.push(id);
+                }
+            }
+        }
+        if drawn.is_empty() {
+            return self.next_step(step);
+        }
+        let choice = self.choose();
+        self.option();
+        let mut best = self.next_step(step.clone());
+        self.option_valued(best, None);
+        for id in drawn {
+            let f = self.facts(id).clone();
+            self.option();
+            self.cast_drawn.push((id, self.turn));
+            let v = self.look_value(id, &f);
+            self.cast_drawn.pop();
+            self.option_valued(v, None);
+            best = best.max(v);
+        }
+        self.chosen(choice);
+        best
+    }
+
+    fn next_step(&mut self, step: Option<Step>) -> f64 {
+        let at = self.at;
         let Some(step) = step else {
             if self.turn < self.cutoff {
                 return self.pass_value();
@@ -1364,11 +1416,11 @@ mod tests {
         let l = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]);
         let exact = 1.0 - miss(52, 6, 3) * miss(52, 6, 2);
         for hit in [Hit::Cast, Hit::Protected] {
-            let p = ask(hit, |q| q.scorer(&[]).score(&l, 0)).p;
+            let p = ask(hit, |q| q.scorer(&[]).drawing(false, 0).score(&l, 0)).p;
             assert!((p - exact).abs() < 1e-9, "{p} {exact}");
         }
         let rituals = 1.0 - miss(52, 4, 3) * miss(52, 4, 2);
-        let p = ask(Hit::Cast, |q| q.scorer(&["Lotus Petal".to_string()]).score(&l, 0)).p;
+        let p = ask(Hit::Cast, |q| q.scorer(&["Lotus Petal".to_string()]).drawing(false, 0).score(&l, 0)).p;
         assert!((p - rituals).abs() < 1e-9, "{p} {rituals}");
         assert_eq!(ask(Hit::Cast, |q| outs_needed(q, &l, [exact - 1e-9, exact + 1e-9], 30)), [Some(6), Some(7)]);
     }
@@ -1380,7 +1432,7 @@ mod tests {
             ("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("pass", ""),
             ("land", "Underground Sea"), ("cast", "Ponder"),
         ]);
-        let p = ask(Hit::Cast, |q| q.scorer(&[]).score(&l, 0)).p;
+        let p = ask(Hit::Cast, |q| q.scorer(&[]).drawing(false, 0).score(&l, 0)).p;
         let drawn = 6.0 / 52.0;
         let exact = drawn + (1.0 - drawn) * (1.0 - miss(51, 4, 3) * miss(51, 4, 1));
 
@@ -1391,7 +1443,7 @@ mod tests {
     #[test]
     fn a_surveil_land_at_end_of_turn_is_a_look() {
         let l = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea")]);
-        let p = ask(Hit::Cast, |q| q.scorer(&[]).score(&l, 0)).p;
+        let p = ask(Hit::Cast, |q| q.scorer(&[]).drawing(false, 0).score(&l, 0)).p;
         let exact = 1.0 - miss(52, 6, 2);
         assert!((p - exact).abs() < 1e-9, "{p} {exact}");
         let mid_turn = line(&[("land", "Polluted Delta"), ("surveil", "Polluted Delta"), ("cast", "Ponder")]);
@@ -1404,7 +1456,7 @@ mod tests {
     #[test]
     fn the_looks_of_a_line_multiply_to_its_miss() {
         let est = |l: &[Step]| {
-            let e = ask(Hit::Cast, |q| q.scorer(&[]).explain(l, &[], 0));
+            let e = ask(Hit::Cast, |q| q.scorer(&[]).drawing(false, 0).explain(l, &[], 0));
             let looks = e.looks.expect("no tutor");
             let outs = |l: &Look| l.outs.iter().map(|o| o.1 as u32).sum::<u32>();
             (e.p, 1.0 - looks.iter().map(|l| miss(l.unseen as u32, outs(l), l.seen as u32)).product::<f64>(), looks)
@@ -1429,10 +1481,10 @@ mod tests {
         let bottom = ["Dark Ritual".to_string()];
         let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: 2, on_play: true, hit: Hit::Cast };
         let still = line(&[("land", "Underground Sea"), ("pass", ""), ("land", "Polluted Delta")]);
-        let p = q.scorer(&[]).score(&still, 0).p;
+        let p = q.scorer(&[]).drawing(false, 0).score(&still, 0).p;
         assert!((p - 5.0 / 53.0).abs() < 1e-9, "{p}");
         let shuffled = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("pass", ""), ("land", "Underground Sea")]);
-        let p = q.scorer(&[]).score(&shuffled, 0).p;
+        let p = q.scorer(&[]).drawing(false, 0).score(&shuffled, 0).p;
         assert!((p - 6.0 / 53.0).abs() < 1e-9, "{p}");
         assert_eq!(q.outs().iter().map(|o| o.1).sum::<u32>(), 5);
     }
@@ -1448,7 +1500,7 @@ mod tests {
         let held = line(&[("land", "Island"), ("cast", "Street Wraith")]);
         assert!(lines.contains(&held), "{lines:?}");
         assert!(lines.iter().all(|l| l.last() != Some(&Step::Cast("Personal Tutor".to_string())) || !l.contains(&Step::Pass)), "{lines:?}");
-        let mut scorer = q.scorer(&[]);
+        let mut scorer = q.scorer(&[]).drawing(false, 0);
         let dead_last = line(&[("land", "Island"), ("cast", "Street Wraith"), ("pass", ""), ("cast", "Personal Tutor")]);
         assert_eq!(scorer.score(&held, 0).p, scorer.score(&dead_last, 0).p);
         let e = scorer.explain(&held, &[], 0);
@@ -1476,7 +1528,7 @@ mod tests {
         let ponder = HAND.map(String::from);
         for (hand, hit, on_play) in [(&tutor[..], Hit::Cast, true), (&tutor[..], Hit::Protected, true), (&ponder[..], Hit::Cast, true), (&ponder[..], Hit::Cast, false)] {
             let q = Question { catalog: &catalog, deck: &deck, hand, bottom: &[], cutoff: 2, on_play, hit };
-            let (mut merged, mut each) = (q.scorer(&[]), q.scorer(&[]));
+            let (mut merged, mut each) = (q.scorer(&[]).drawing(false, 0), q.scorer(&[]).drawing(false, 0));
             each.prob.exhaustive = true;
             for l in q.lines().iter().take(8) {
                 let (a, b) = (merged.score(l, 0).p, each.score(l, 0).p);
@@ -1487,11 +1539,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_one_card_short_casts_the_looks_it_draws() {
+        let (catalog, mut deck, hand) = (build_catalog(), deck(), HAND.map(String::from));
+        deck.extend([("Street Wraith", 3), ("Brainstorm", 4), ("Lion's Eye Diamond", 1), ("Personal Tutor", 2)].map(|(n, k)| (n.to_string(), k, "main".to_string())));
+        deck.retain(|d| d.0 != "Orcish Bowmasters");
+        deck.push(("Orcish Bowmasters".to_string(), 15, "main".to_string()));
+        for on_play in [true, false] {
+            let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit: Hit::Cast };
+            for l in q.lines().iter().take(4) {
+                let exact = q.scorer(&[]).drawing(false, 0).score(l, 0).p;
+                let singles = q.scorer(&[]).drawing(true, 0).score(l, 0).p;
+                let drawn = q.scorer(&[]).score(l, 0).p;
+                // Two-card completions are all that singles leave out.
+                assert!(singles <= exact + 1e-12 && exact - singles < 0.005, "{l:?} {singles} {exact}");
+                assert!(drawn > singles, "{l:?} {drawn} {singles}");
+                let e = q.scorer(&[]).explain(l, &[], 0);
+                assert!(e.p >= drawn - 1e-12 && e.p - drawn < 0.005, "{l:?} {} {drawn}", e.p);
+                assert!((e.continuations.iter().map(|c| c.p).sum::<f64>() - 1.0).abs() < 1e-9, "{l:?}");
+                assert!((e.continuations.iter().filter(|c| c.hit.is_some()).map(|c| c.p).sum::<f64>() - e.p).abs() < 1e-9, "{l:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_continuations_of_a_line_are_all_its_endings() {
         for hit in [Hit::Cast, Hit::Protected] {
             let lines = ask(hit.clone(), |q| q.lines());
             for l in lines.iter().take(6) {
-                let (p, e) = ask(hit.clone(), |q| (q.scorer(&[]).score(l, 0).p, q.scorer(&[]).explain(l, &[], 0)));
+                let (p, e) = ask(hit.clone(), |q| (q.scorer(&[]).drawing(false, 0).score(l, 0).p, q.scorer(&[]).drawing(false, 0).explain(l, &[], 0)));
                 assert!((e.p - p).abs() < 1e-12, "{l:?}");
                 assert!((e.continuations.iter().map(|c| c.p).sum::<f64>() - 1.0).abs() < 1e-9, "{l:?}");
                 assert!((e.continuations.iter().filter(|c| c.hit.is_some()).map(|c| c.p).sum::<f64>() - p).abs() < 1e-9, "{l:?}");
@@ -1511,7 +1586,7 @@ mod tests {
         let (catalog, deck, hand) = (build_catalog(), deck(), HAND.map(String::from));
         let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 1, on_play: true, hit: Hit::Cast };
         let ponder = line(&[("land", "Underground Sea"), ("cast", "Ponder")]);
-        let e = q.scorer(&[]).explain(&ponder, &[], 0);
+        let e = q.scorer(&[]).drawing(false, 0).explain(&ponder, &[], 0);
         let ritual = e.continuations.iter().find(|c| c.used == ["Dark Ritual"]).expect("a Ritual found");
         assert_eq!((ritual.hit, ritual.meets[0], ritual.meets[1]), (None, false, true));
         assert!(ritual.finish.contains(&(2, "Doomsday".to_string())), "{:?}", ritual.finish);
@@ -1522,13 +1597,13 @@ mod tests {
         let singles = ["Dark Ritual".to_string(), "Lotus Petal".to_string()];
         let lines = ask(Hit::Cast, |q| q.lines());
         for l in &lines {
-            let (p, e) = ask(Hit::Cast, |q| (q.scorer(&[]).score(l, 0).p, q.scorer(&[]).explain(l, &singles, 0)));
+            let (p, e) = ask(Hit::Cast, |q| (q.scorer(&[]).drawing(false, 0).score(l, 0).p, q.scorer(&[]).drawing(false, 0).explain(l, &singles, 0)));
             let by_stage: f64 = e.stages.iter().map(|s| s.p).sum();
             let by_card: f64 = e.found.iter().map(|f| f.1).sum();
             assert!((e.p - p).abs() < 1e-9 && (by_stage - p).abs() < 1e-9 && (by_card - p).abs() < 1e-9, "{l:?} {p} {e:?}");
         }
         let ponder = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]);
-        let e = ask(Hit::Cast, |q| q.scorer(&[]).explain(&ponder, &singles, 0));
+        let e = ask(Hit::Cast, |q| q.scorer(&[]).drawing(false, 0).explain(&ponder, &singles, 0));
         let seen = 1.0 - miss(52, 6, 3);
         let shares: Vec<(u32, Option<usize>, f64)> = e.stages.iter().map(|s| (s.turn, s.step, s.p)).collect();
         // A miss is shuffled away; the shuffled draw is Ponder's, the next is turn 2's.

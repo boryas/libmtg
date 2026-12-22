@@ -215,7 +215,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig30', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig31', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -322,7 +322,7 @@
         now = r.error ? { error: r.error } : { ...r, bad: now.bad }; draw();
       }
       if (now.p == null) return;
-      const e = await scorer.ask('dig_explain_web', ask({ line, budget: 1000000 }));
+      const e = await scorer.ask('dig_explain_web', ask({ line, budget: 10000000 }));
       if (same() && !e.error) { why = { ...e, line }; draw(); }
     }
 
@@ -356,7 +356,8 @@
         $('result')._html = null; $('result').innerHTML = `<p class="call keep">Keep. ${goal} is guaranteed.</p><p class="soft" style="margin-top:0.4rem">${H.guaranteed.split('\n').map(esc).join('<br>')}</p>` + (m == null ? '' : `<p class="soft" style="margin-top:0.5rem">A mulligan gets there ${pct(m)} of the time.</p>`);
         return;
       }
-      const p = now?.p;
+      // The breakdown tells more cards apart than the score does, so for a hand one card short it can run a little higher.
+      const p = now?.p != null && fresh() ? Math.max(why.p, now.p) : now?.p;
       let call = 'Working out the dig…', cls = '';
       // A suggestion can still be beaten by a line not scored yet, so a mulligan waits.
       if (p != null && m != null && left && !edited && p < m + 0.03) call = 'Looking for a better line…';
@@ -407,6 +408,7 @@
         : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>.</p>`;
       return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
         ${sum}${product}
+        ${H.outs.length ? '<p class="calc">One card short: only finishes that need a single card are counted, and one cantrip or cycler drawn on the way is cast when one card could still finish.</p>' : ''}
         ${why.coarse ? '<p class="soft">This line has too many branches to sort its misses by the other standards.</p>' : S.turn === 1 ? '<p class="soft">The line is played for turn 1; its turn-2 rows count only what is certain when turn 1 ends.</p>' : ''}`;
     }
 
@@ -516,7 +518,7 @@
           by.get(key).p += c.p;
         }
         const rows = [...by.values()].sort((a, b) => b.p - a.p);
-        return rows.slice(0, 12).map((c) => row(c.p, c.names.length ? c.names.map((n) => esc(shown(n))).join(' + ') : c.holding ? 'a cantrip or cycler, which the line does not cast' : 'nothing that helps', finishText(c.finish), outcome(c))).join('') + more(rows.slice(12));
+        return rows.slice(0, 12).map((c) => row(c.p, c.names.length ? c.names.map((n) => esc(shown(n))).join(' + ') : c.holding ? 'a cantrip or cycler it could not use' : 'nothing that helps', finishText(c.finish), outcome(c))).join('') + more(rows.slice(12));
       };
       const group = (key, list, head, st) => {
         const total = list.reduce((t, c) => t + c.p, 0);
