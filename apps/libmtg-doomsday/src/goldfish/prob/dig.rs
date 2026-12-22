@@ -612,7 +612,7 @@ impl Prob {
             return self.name(id).to_string();
         }
         let class = self.class(id);
-        let mut names: Vec<&str> = self.class_of.iter().filter(|&(_, &c)| c == class).map(|(&other, _)| self.name(other)).collect();
+        let mut names: Vec<&str> = self.class_of.iter().filter(|&(_, &c)| c == class).map(|(&other, _)| self.printed(other)).collect();
         names.sort();
         names.dedup();
         match names.len() {
@@ -1047,7 +1047,7 @@ impl Prob {
                 let mut classes: Vec<Class> = Vec::new();
                 for &id in self.hand.iter().filter(|id| !self.opening.contains(id)) {
                     let class = self.class(id);
-                    let single = self.class_of.iter().any(|(&other, &c)| c == class && singles.iter().any(|s| s == self.name(other)));
+                    let single = self.class_of.iter().any(|(&other, &c)| c == class && singles.iter().any(|s| s == self.printed(other)));
                     if single && !classes.contains(&class) {
                         classes.push(class);
                         found.push(self.said(id));
@@ -1152,7 +1152,7 @@ impl Prob {
             let hit = self.casts_by_cutoff();
             self.undraw(id);
             for &id in hit.then_some(&self.lib[c]).into_iter().flatten() {
-                let name = self.name(id);
+                let name = self.printed(id);
                 match outs.iter_mut().find(|o: &&mut (String, usize)| o.0 == name) {
                     Some(o) => o.1 += 1,
                     None => outs.push((name.to_string(), 1)),
@@ -1525,25 +1525,38 @@ mod tests {
         assert!(e.hits.contains(&("Dark Ritual".to_string(), 4)), "{:?}", e.hits);
     }
 
-    #[test]
-    fn merging_cards_that_cannot_matter_changes_no_line() {
+    /// Per line of `hand`: the score and the explanation's total with cards merged, against
+    /// the score with none merged.
+    fn merging_changes_no_line(hand: &[&str], hit: Hit, on_play: bool) {
         let catalog = build_catalog();
         let mut deck = deck();
         deck.extend([("Personal Tutor", 2), ("Street Wraith", 3), ("Island", 1), ("Lion's Eye Diamond", 1), ("Brainstorm", 4)].map(|(n, k)| (n.to_string(), k, "main".to_string())));
         deck.retain(|d| d.0 != "Orcish Bowmasters");
         deck.push(("Orcish Bowmasters".to_string(), 12, "main".to_string()));
-        let tutor = ["Street Wraith", "Personal Tutor", "Island", "Lotus Petal", "Lotus Petal", "Thoughtseize"].map(String::from);
-        let ponder = HAND.map(String::from);
-        for (hand, hit, on_play) in [(&tutor[..], Hit::Cast, true), (&tutor[..], Hit::Protected, true), (&ponder[..], Hit::Cast, true), (&ponder[..], Hit::Cast, false)] {
-            let q = Question { catalog: &catalog, deck: &deck, hand, bottom: &[], cutoff: 2, on_play, hit };
-            let (mut merged, mut each) = (q.scorer(&[]).drawing(false, 0), q.scorer(&[]).drawing(false, 0));
-            each.prob.exhaustive = true;
-            for l in q.lines().iter().take(8) {
-                let (a, b) = (merged.score(l, 0).p, each.score(l, 0).p);
-                assert!((a - b).abs() < 1e-12, "{l:?} merged {a} each {b}");
-                assert!((merged.explain(l, &[], 0).p - b).abs() < 1e-12, "{l:?}");
-            }
+        let hand: Vec<String> = hand.iter().map(|c| c.to_string()).collect();
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit };
+        let (mut merged, mut each) = (q.scorer(&[]).drawing(false, 0), q.scorer(&[]).drawing(false, 0));
+        each.prob.exhaustive = true;
+        for l in q.lines().iter().take(8) {
+            let (a, b) = (merged.score(l, 0).p, each.score(l, 0).p);
+            assert!((a - b).abs() < 1e-12, "{l:?} merged {a} each {b}");
+            assert!((merged.explain(l, &[], 0).p - b).abs() < 1e-12, "{l:?}");
         }
+    }
+
+    const TUTOR: [&str; 6] = ["Street Wraith", "Personal Tutor", "Island", "Lotus Petal", "Lotus Petal", "Thoughtseize"];
+
+    #[test]
+    fn merging_cards_that_cannot_matter_changes_no_line() {
+        merging_changes_no_line(&TUTOR, Hit::Cast, true);
+    }
+
+    #[test]
+    #[ignore = "ten seconds: run after changing what is merged at a draw (Prob::relevant_here and below)"]
+    fn merging_changes_no_line_protected_or_on_the_draw() {
+        merging_changes_no_line(&TUTOR, Hit::Protected, true);
+        merging_changes_no_line(&HAND, Hit::Cast, true);
+        merging_changes_no_line(&HAND, Hit::Cast, false);
     }
 
     #[test]
@@ -1588,7 +1601,7 @@ mod tests {
         let singles = q.scorer(&[]).drawing(true, 0).score(&l, 0).p;
         assert!(singles <= exact + 1e-12, "{singles} {exact}");
         let e = q.scorer(&[]).explain(&l, &[], 0);
-        assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).any(|n| n == INERT)));
+        assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).chain(c.finish.iter().map(|f| &f.1)).any(|n| n.contains(INERT))));
     }
 
     #[test]

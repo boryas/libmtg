@@ -300,6 +300,11 @@ impl Prob {
         self.class_of.get(&id).copied().unwrap_or(BLANK)
     }
 
+    /// The card's own name, also while it is [`Prob::blanked`].
+    pub(super) fn printed(&self, id: ObjId) -> &str {
+        self.blanked.get(&id).map_or_else(|| self.name(id), String::as_str)
+    }
+
     pub(super) fn is_blanked(&self, id: ObjId) -> bool {
         self.blanked.contains_key(&id)
     }

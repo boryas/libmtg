@@ -13,3 +13,7 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/boryas/libmtg"
 authors = ["Boris Burkov <b.burkov@gmail.com>"]
+
+# Tests run the exact calculator, which is ten times slower unoptimised.
+[profile.test]
+opt-level = 3
