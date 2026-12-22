@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig42', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig43', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -610,9 +610,11 @@
           if (!hit.length && !cast.length) continue;
           unmet -= mass(hit) + mass(cast);
           if (hit.length) html += done(st, hit, pre);
-          if (cast.length) {
-            const key = `cast-${st.turn}-${st.step}`, looks = [...new Set(cast.flatMap((c) => c.via))];
-            html += `<details class="branch go" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(mass(cast))}</b> not yet, so the line goes on with a cantrip or cycler it drew</summary><div class="rows"><div class="row"><span class="step">Cast or cycle ${esc(any(looks))}</span></div>${tree(i, cast, mass(cast), `${key}-`)}</div></details>`;
+          const looks = [...new Set(cast.map((c) => c.via[0]))].map((look) => cast.filter((c) => c.via[0] === look)).sort((a, b) => mass(b) - mass(a));
+          for (const games of looks) {
+            const look = games[0].via[0], key = `cast-${st.turn}-${st.step}-${look}`;
+            const does = games.some((c) => c.finish.some(([, w]) => w === `cycle ${look}`)) ? 'Cycle' : 'Cast';
+            html += `<details class="branch go" data-key="${esc(key)}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">→</span> <b>${share(mass(games))}</b> not yet, so the line goes on with ${esc(shown(look))}, drawn on the way</summary><div class="rows"><div class="row"><span class="step">${does} ${esc(shown(look))}</span></div>${tree(i, games, mass(games), `${key}-`)}</div></details>`;
           }
           const rest = list.filter((c) => !hit.includes(c) && !cast.includes(c));
           // The last fork's other side is the line's end, shown beside it.
