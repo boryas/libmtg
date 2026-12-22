@@ -220,7 +220,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261222-dig45', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261222-dig46', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }

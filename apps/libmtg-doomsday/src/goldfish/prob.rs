@@ -923,11 +923,11 @@ impl Prob {
         } else {
             self.payments(&f.mana_cost)
         };
-        let classes: Vec<Class> = (1..self.lib.len()).filter(|&i| !self.lib[i].is_empty()).map(|i| i as Class).collect();
         ways.iter().any(|pays| {
             self.with_payment(pays, |p| {
                 p.to_graveyard(id);
-                let found = classes.iter().any(|&c| {
+                // Read here: a payment that cracks a fetchland takes a land out of the library.
+                let found = p.lib_classes().into_iter().any(|c| {
                     let card = p.draw_class(c);
                     let hit = p.reaches(None);
                     p.undraw(card);

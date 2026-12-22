@@ -1654,6 +1654,17 @@ mod tests {
         assert!((q.scorer(&[]).explain(&l, &[], 0).p - wide).abs() < 1e-12);
     }
 
+    /// Paying for a drawn look by cracking a fetchland can take the library's last land of a kind.
+    #[test]
+    fn a_drawn_look_paid_for_with_a_fetchland_is_weighed_against_the_library_left() {
+        let (catalog, deck) = (build_catalog(), turbo());
+        let hand = ["Dark Ritual", "Lion's Eye Diamond", "Polluted Delta", "Polluted Delta", "Ponder", "Underground Sea", "Underground Sea"].map(String::from);
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Cast, land_looks: false };
+        let mut scorer = q.scorer(&[]);
+        let best = q.lines().iter().map(|l| scorer.score(l, 0).p).fold(0.0, f64::max);
+        assert!(best > 0.4, "{best}");
+    }
+
     /// With protection asked for and hardly a blank in the list, the cards merged at a draw
     /// are mostly counters and discard. Drawn as themselves they would protect every hit.
     #[test]
