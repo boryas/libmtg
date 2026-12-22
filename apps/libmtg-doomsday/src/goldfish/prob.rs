@@ -160,6 +160,10 @@ pub struct Prob {
     pub(crate) drawn_cap: usize,
     /// The drawn looks cast so far, with the turn of each.
     cast_drawn: Vec<(ObjId, u32)>,
+    /// Cards drawn as one of a merged group, with the card each really is. While out of
+    /// the library such a card is [`dig::INERT`] to the planner and of class [`BLANK`], so
+    /// that merging a card that could have mattered loses its hits and never adds any.
+    blanked: HashMap<ObjId, String>,
 }
 
 impl Prob {
@@ -170,7 +174,8 @@ impl Prob {
     /// `library` is the part in random order; `bottom` lies under it.
     fn for_hit(catalog: &HashMap<String, CardDef>, hand: &[String], library: &[String], bottom: &[String], cutoff: u32, hit: dig::Hit, outcomes: bool) -> Prob {
         let mut state = SimState::new(PlayerState::new("us"), PlayerState::new("opp"));
-        for n in hand.iter().chain(library).chain(bottom) {
+        let inert = [dig::INERT.to_string()];
+        for n in hand.iter().chain(library).chain(bottom).chain(&inert) {
             if let Some(d) = catalog.get(n) {
                 state.catalog.entry(n.clone()).or_insert_with(|| d.clone());
             }
@@ -233,6 +238,7 @@ impl Prob {
             singles_only: false,
             drawn_cap: 0,
             cast_drawn: Vec::new(),
+            blanked: HashMap::new(),
         };
         for &id in hand_ids.iter().chain(&lib_ids).chain(&bottom_ids) {
             let c = p.classify(id);
@@ -288,7 +294,26 @@ impl Prob {
     }
 
     fn class(&self, id: ObjId) -> Class {
+        if self.blanked.contains_key(&id) {
+            return BLANK;
+        }
         self.class_of.get(&id).copied().unwrap_or(BLANK)
+    }
+
+    pub(super) fn is_blanked(&self, id: ObjId) -> bool {
+        self.blanked.contains_key(&id)
+    }
+
+    fn blank(&mut self, id: ObjId) {
+        let card = self.state.objects.get_mut(&id).expect("a card");
+        self.blanked.insert(id, std::mem::replace(&mut card.catalog_key, dig::INERT.to_string()));
+    }
+
+    /// Undoes [`Prob::blank`]; whether there was anything to undo.
+    fn unblank(&mut self, id: ObjId) -> bool {
+        let Some(key) = self.blanked.remove(&id) else { return false };
+        self.state.objects.get_mut(&id).expect("a card").catalog_key = key;
+        true
     }
 
     fn facts(&self, id: ObjId) -> &Facts {
@@ -474,6 +499,7 @@ impl Prob {
     }
 
     fn push_class(&mut self, id: ObjId) {
+        self.unblank(id);
         let c = self.class(id);
         self.lib[c as usize].push(id);
     }
@@ -526,8 +552,11 @@ impl Prob {
 
     /// Shuffle the library: the known top and the bottom join the random part.
     fn shuffle(&mut self) -> Shuffled {
-        let s = Shuffled { top: std::mem::take(&mut self.top), bottom: std::mem::take(&mut self.bottom) };
+        let mut s = Shuffled { top: std::mem::take(&mut self.top), bottom: std::mem::take(&mut self.bottom), blank: Vec::new() };
         for &id in s.top.iter().chain(&s.bottom) {
+            if self.blanked.contains_key(&id) {
+                s.blank.push(id);
+            }
             self.push_class(id);
         }
         s
@@ -536,6 +565,9 @@ impl Prob {
     fn unshuffle(&mut self, s: Shuffled) {
         for &id in s.bottom.iter().rev().chain(s.top.iter().rev()) {
             self.remove_from_lib(id);
+            if s.blank.contains(&id) {
+                self.blank(id);
+            }
         }
         self.top = s.top;
         self.bottom = s.bottom;
@@ -1063,11 +1095,10 @@ impl Prob {
         let class = (0..self.lib.len())
             .filter(|&i| !self.lib[i].is_empty() && !rel.iter().any(|&(r, _)| r as usize == i))
             .filter(|&i| !self.outcomes || self.facts[i].look() == (g == LOCAL_LOOK))
-            // Under `singles_only` the merged cards are not alike: the one drawn is of the
-            // kind that does least.
-            .max_by_key(|&i| (i == BLANK as usize || self.defence_only.contains(&(i as Class)), self.lib[i].len()))
+            .max_by_key(|&i| self.lib[i].len())
             .expect("a merged class remains");
         let id = self.lib[class].pop().unwrap();
+        self.blank(id);
         if self.tally.is_some() {
             self.merged.push(id);
         }
@@ -1701,6 +1732,8 @@ impl Pay {
 struct Shuffled {
     top: Vec<ObjId>,
     bottom: Vec<ObjId>,
+    /// Those of `top` and `bottom` that were [`Prob::blanked`].
+    blank: Vec<ObjId>,
 }
 
 enum Undo {

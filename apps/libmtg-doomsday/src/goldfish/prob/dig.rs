@@ -200,7 +200,7 @@ pub struct Answer {
 const MAX_LINES: usize = 60;
 
 /// A card that dies in the library: neither mana, look, protection nor blue.
-const INERT: &str = "Orcish Bowmasters";
+pub(super) const INERT: &str = "Orcish Bowmasters";
 
 impl Question<'_> {
     /// Protection that works from the opening hand whatever the line draws or casts: Daze
@@ -715,8 +715,9 @@ impl Prob {
         // one that needs only the rest.
         let drawn: Vec<ObjId> = self.hand.iter().copied().filter(|id| !self.opening.contains(id)).collect();
         let (came, merged) = (self.came.clone(), self.merged.clone());
-        let mut spare: Vec<ObjId> = Vec::new();
-        for &id in &drawn {
+        // A card drawn as a blank is spare whatever it is.
+        let mut spare: Vec<ObjId> = drawn.iter().copied().filter(|&id| self.is_blanked(id)).collect();
+        for &id in drawn.iter().filter(|id| !spare.contains(id)).collect::<Vec<_>>() {
             self.leave_hand(id, Zone::Library);
             if certain(self) {
                 spare.push(id);
@@ -1561,6 +1562,28 @@ mod tests {
                 assert!((e.continuations.iter().filter(|c| c.hit.is_some()).map(|c| c.p).sum::<f64>() - e.p).abs() < 1e-9, "{l:?}");
             }
         }
+    }
+
+    /// With protection asked for and hardly a blank in the list, the cards merged at a draw
+    /// are mostly counters and discard. Drawn as themselves they would protect every hit.
+    #[test]
+    fn a_merged_card_is_drawn_as_a_blank() {
+        let catalog = build_catalog();
+        let deck: Vec<(String, i32, String)> = [
+            ("Cavern of Souls", 1), ("Island", 1), ("Marsh Flats", 1), ("Misty Rainforest", 1), ("Polluted Delta", 4), ("Scalding Tarn", 2), ("Swamp", 1),
+            ("Undercity Sewers", 1), ("Underground Sea", 4), ("Street Wraith", 3), ("Thassa's Oracle", 2), ("Brainstorm", 4), ("Consider", 1), ("Dark Ritual", 4),
+            ("Daze", 3), ("Doomsday", 4), ("Duress", 1), ("Edge of Autumn", 2), ("Flow State", 4), ("Force of Will", 4), ("Personal Tutor", 2), ("Ponder", 4),
+            ("Thoughtseize", 3), ("Lion's Eye Diamond", 1), ("Lotus Petal", 2),
+        ].map(|(n, k)| (n.to_string(), k, "main".to_string())).to_vec();
+        let hand = ["Misty Rainforest", "Polluted Delta", "Swamp", "Doomsday", "Personal Tutor", "Ponder", "Thoughtseize"].map(String::from);
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Protected };
+        // Ponder with the turn's only land, so a Petal it finds leaves nothing for Thoughtseize.
+        let l = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]);
+        let exact = q.scorer(&[]).drawing(false, 0).score(&l, 0).p;
+        let singles = q.scorer(&[]).drawing(true, 0).score(&l, 0).p;
+        assert!(singles <= exact + 1e-12, "{singles} {exact}");
+        let e = q.scorer(&[]).explain(&l, &[], 0);
+        assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).any(|n| n == INERT)));
     }
 
     #[test]
