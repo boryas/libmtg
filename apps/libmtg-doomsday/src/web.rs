@@ -369,6 +369,9 @@ mod dig_web {
         turn: u32,
         protect: bool,
         draw: bool,
+        /// See [`Question::land_looks`].
+        #[serde(default)]
+        land_looks: bool,
         #[serde(default)]
         line: Vec<Step>,
         /// Library cards that do not count as outs.
@@ -417,7 +420,7 @@ mod dig_web {
             let hand: Vec<String> = ask.hand.iter().map(|n| known(catalog, n)).collect();
             let bottom: Vec<String> = ask.bottom.iter().map(|n| known(catalog, n)).collect();
             let hit = if ask.protect { Hit::Protected } else { Hit::Cast };
-            Ok(f(&Question { catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: ask.turn, on_play: !ask.draw, hit }))
+            Ok(f(&Question { catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: ask.turn, on_play: !ask.draw, hit, land_looks: ask.land_looks }))
         })
     }
 
@@ -463,7 +466,7 @@ mod dig_web {
     #[wasm_bindgen]
     pub fn dig_score_web(ask: &str) -> String {
         answer(ask, |ask| with_question(ask, |q| {
-            let key = format!("{}\n{:?}\n{:?}\n{} {} {} {:?}", ask.deck, ask.hand, ask.bottom, ask.turn, ask.protect, ask.draw, ask.ignore);
+            let key = format!("{}\n{:?}\n{:?}\n{} {} {} {} {:?}", ask.deck, ask.hand, ask.bottom, ask.turn, ask.protect, ask.draw, ask.land_looks, ask.ignore);
             let a = SCORER.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.as_ref().map_or(true, |(k, _)| *k != key) {

@@ -162,6 +162,8 @@ pub struct Prob {
     pub(crate) singles_only: bool,
     /// How many looks drawn along a line may be cast (see [`Prob::follow`]).
     pub(crate) drawn_cap: usize,
+    /// A drawn cycler that sacrifices a land may be cast as a look.
+    pub(crate) land_looks: bool,
     /// The drawn looks cast so far, with the turn of each.
     cast_drawn: Vec<(ObjId, u32)>,
     /// Cards drawn as one of a merged group, with the card each really is. While out of
@@ -243,6 +245,7 @@ impl Prob {
             standard_memo: HashMap::new(),
             singles_only: false,
             drawn_cap: 0,
+            land_looks: true,
             cast_drawn: Vec::new(),
             blanked: HashMap::new(),
         };

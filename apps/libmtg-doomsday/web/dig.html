@@ -114,6 +114,7 @@
     <span class="row">Doomsday by <span class="seg" id="turn"><button data-v="1">turn 1</button><button data-v="2">turn 2</button></span></span>
     <span class="seg" id="draw"><button data-v="0">on the play</button><button data-v="1">on the draw</button></span>
     <label><input type="checkbox" id="protect"> with protection</label>
+    <label title="Off: Edge of Autumn is cycled only when that makes Doomsday certain."><input type="checkbox" id="landlooks"> sacrifice a land to dig</label>
     <label>mulligan down to <select id="floor"><option>6</option><option>5</option><option selected>4</option><option>3</option></select> cards</label>
   </div>
 
@@ -201,10 +202,10 @@
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const pct = (p) => (100 * p).toFixed(1) + '%';
     const share = (p) => p > 0 && p < 0.0005 ? 'under 0.1%' : pct(p);
-    const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, floor: 4, hand: FIRST, bottom: [], plain: false };
+    const S = { deck: SAMPLE, tab: 'list', turn: 2, draw: 0, protect: false, landLooks: false, floor: 4, hand: FIRST, bottom: [], plain: false };
     try { Object.assign(S, JSON.parse(localStorage.getItem('keep-or-dig') || '{}')); } catch { /* a private window */ }
     // A shared link carries the deck, hand and goal as deflated JSON in base64url after "#s=".
-    const SHARED = ['deck', 'tab', 'plain', 'turn', 'draw', 'protect', 'floor', 'hand', 'bottom'];
+    const SHARED = ['deck', 'tab', 'plain', 'turn', 'draw', 'protect', 'landLooks', 'floor', 'hand', 'bottom'];
     const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
     const pack = async (o) => { const z = await through(new TextEncoder().encode(JSON.stringify(o)), new CompressionStream('deflate-raw')); return btoa(String.fromCharCode(...z)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
     const unpack = async (t) => JSON.parse(new TextDecoder().decode(await through(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)), new DecompressionStream('deflate-raw'))));
@@ -219,7 +220,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig43', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig44', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -243,7 +244,7 @@
     let skipped = [];  // lines given up on, each with the odds reached: a lower bound
     let round = 0;     // bumped whenever the question changes; late answers are dropped
 
-    const ask = (more) => ({ deck: S.deck, hand: S.hand, bottom: S.bottom, turn: S.turn, protect: S.protect, draw: !!S.draw, ignore: [...ignore], ...more });
+    const ask = (more) => ({ deck: S.deck, hand: S.hand, bottom: S.bottom, turn: S.turn, protect: S.protect, land_looks: !!S.landLooks, draw: !!S.draw, ignore: [...ignore], ...more });
     const flat = (t) => { const out = [...t[0]]; if (S.turn > 1 && t[1].length) out.push({ do: 'pass' }, ...t[1]); return out; };
     const split = (line) => { const i = line.findIndex((s) => s.do === 'pass'); return i < 0 ? [line, []] : [line.slice(0, i), line.slice(i + 1)]; };
     const rule = () => S.turn - 1 + (S.protect ? 2 : 0);
@@ -417,9 +418,10 @@
       if (!all.length) return '';
       const cards = (role) => D.cards.filter((c) => c.role === role).map((c) => c.name);
       const named = (role) => { const n = cards(role); return n.length < 3 ? n.map(shown).join(' or ') : { 'Polluted Delta': 'a fetchland', Ponder: 'a one-mana cantrip' }[role] || `${shown(n[0])} or ${n.length - 1} like it`; };
+      // A named group is every card of its kind in the list: one that leaves a kind out lists its cards.
       const BLUE = ['Personal Tutor', 'Ponder', 'Flow State', 'Force of Will', 'Daze', 'Murktide Regent'].filter((r) => cards(r).length);
       const BLACK = ['Underground Sea', 'Undercity Sewers', 'Swamp', 'Polluted Delta'];
-      const slot = (roles) => roles.length > 2 && roles.every((r) => BLUE.includes(r)) ? 'a blue card' : roles.length > 2 && roles.every((r) => BLACK.includes(r)) ? 'a black land' : roles.map(named).join(' or ');
+      const slot = (roles) => roles.length > 2 && roles.every((r) => BLUE.includes(r)) ? 'a blue card' : roles.every((r) => BLACK.includes(r)) && BLACK.every((r) => roles.includes(r) || !cards(r).length) ? 'a black land' : roles.map(named).join(' or ');
       // Read in the order played: the payoff, its mana, lands, then protection with what it pitches.
       const ORDER = ['Doomsday', 'Personal Tutor', 'Dark Ritual', 'Cabal Ritual', "Lion's Eye Diamond", 'Lotus Petal', 'Underground Sea', 'Undercity Sewers', 'Island', 'Swamp', 'Cavern of Souls', 'Polluted Delta', 'Ponder', 'Flow State', 'Street Wraith', 'Edge of Autumn', 'Thoughtseize', 'Daze', 'Force of Will'];
       const rank = (roles) => slot(roles) === 'a blue card' ? ORDER.length : Math.min(...roles.map((r) => ORDER.indexOf(r)).filter((i) => i >= 0), ORDER.length);
@@ -675,7 +677,7 @@
 
     function drawGoal() {
       for (const id of ['turn', 'draw']) for (const b of $(id).children) b.classList.toggle('on', +b.dataset.v === +S[id]);
-      $('protect').checked = S.protect; $('floor').value = S.floor;
+      $('protect').checked = S.protect; $('landlooks').checked = !!S.landLooks; $('floor').value = S.floor;
       $('missing').querySelector('[value=protection]').disabled = !S.protect;
       if (!S.protect && $('missing').value === 'protection') $('missing').value = 'any';
       $('lookbox').hidden = ['cantrips', 'random'].includes($('missing').value);
@@ -709,6 +711,7 @@
 
     for (const id of ['turn', 'draw']) $(id).onclick = (e) => { if (e.target.dataset.v == null) return; S[id] = +e.target.dataset.v; drawGoal(); loadHand(); };
     $('protect').onchange = () => { S.protect = $('protect').checked; drawGoal(); loadHand(); };
+    $('landlooks').onchange = () => { S.landLooks = $('landlooks').checked; drawGoal(); loadHand(); };
     $('floor').onchange = () => { S.floor = +$('floor').value; save(); if (H) { draw(); if (now?.p != null) rescore(round, now); } };
     $('decktab').onclick = (e) => { if (!e.target.dataset.v) return; S.tab = e.target.dataset.v; save(); drawDeck(); };
     let typing;

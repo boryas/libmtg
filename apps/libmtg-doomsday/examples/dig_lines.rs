@@ -39,7 +39,7 @@ fn main() {
         let (text, under) = text.split_once(';').unwrap_or((text, ""));
         let hand: Vec<String> = text.split('|').map(str::to_string).collect();
         let bottom: Vec<String> = under.split('|').filter(|c| !c.is_empty()).map(str::to_string).collect();
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff, on_play: a[3] != "draw", hit: hit.clone() };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff, on_play: a[3] != "draw", hit: hit.clone(), land_looks: std::env::var("DIG_NO_LAND_LOOKS").is_err() };
         println!("\n{text}\n  outs {:?}  guaranteed {}", q.outs(), q.guaranteed().is_some());
         let t = std::time::Instant::now();
         let lines = q.lines();

@@ -195,6 +195,8 @@ pub struct Question<'a> {
     pub cutoff: u32,
     pub on_play: bool,
     pub hit: Hit,
+    /// A cycler that sacrifices a land is cycled to dig, not only to finish.
+    pub land_looks: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -260,7 +262,9 @@ impl Question<'_> {
         let bottom: Vec<String> = self.bottom.iter().map(|c| if ignore.contains(c) { INERT.to_string() } else { c.clone() }).collect();
         let prob = |outcomes| Prob::for_hit(self.catalog, self.hand, &library, &bottom, self.cutoff, hit.clone(), outcomes);
         let short = !self.outs().is_empty();
-        Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play }.drawing(short, if short { DRAWN_LOOKS } else { 0 })
+        let mut scorer = Scorer { prob: prob(false), detail: prob(true), on_play: self.on_play }.drawing(short, if short { DRAWN_LOOKS } else { 0 });
+        (scorer.prob.land_looks, scorer.detail.land_looks) = (self.land_looks, self.land_looks);
+        scorer
     }
 
     /// Per step, why it cannot be done when every card drawn is a blank.
@@ -357,7 +361,8 @@ impl Question<'_> {
                     }
                 }
                 _ => {
-                    if !self.strips(&n) || strips_help {
+                    let costs_land = self.catalog.get(&n).is_some_and(|d| d.cycling_sacrifice_filter().is_some());
+                    if (!self.strips(&n) || strips_help) && (self.land_looks || !costs_land) {
                         looks.push(n);
                     }
                 }
@@ -847,7 +852,7 @@ impl Prob {
         if self.cast_drawn.len() < self.drawn_cap {
             for id in self.live_looks() {
                 let f = self.facts(id);
-                let payable = if f.sac_cycle { !self.lands_in_play().is_empty() } else { f.free_cycle || !self.payments(&f.mana_cost).is_empty() };
+                let payable = if f.sac_cycle { self.land_looks && !self.lands_in_play().is_empty() } else { f.free_cycle || !self.payments(&f.mana_cost).is_empty() };
                 if payable && !self.looks.contains(&id) && !drawn.iter().any(|&d| self.class(d) == self.class(id)) && self.worth_casting(id) {
                     drawn.push(id);
                 }
@@ -1421,7 +1426,7 @@ mod tests {
 
     fn ask<R>(hit: Hit, f: impl FnOnce(&Question) -> R) -> R {
         let (catalog, deck, hand) = (build_catalog(), deck(), HAND.map(String::from));
-        f(&Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit })
+        f(&Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit, land_looks: true })
     }
 
     /// P(none of `outs` among `seen` cards of `library`).
@@ -1502,7 +1507,7 @@ mod tests {
         let (catalog, deck) = (build_catalog(), deck());
         let hand = ["Doomsday", "Underground Sea", "Polluted Delta", "Force of Will", "Murktide Regent", "Thoughtseize"].map(String::from);
         let bottom = ["Dark Ritual".to_string()];
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: 2, on_play: true, hit: Hit::Cast };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &bottom, cutoff: 2, on_play: true, hit: Hit::Cast, land_looks: true };
         let still = line(&[("land", "Underground Sea"), ("pass", ""), ("land", "Polluted Delta")]);
         let p = q.scorer(&[]).drawing(false, 0).score(&still, 0).p;
         assert!((p - 5.0 / 53.0).abs() < 1e-9, "{p}");
@@ -1518,7 +1523,7 @@ mod tests {
         let mut deck = deck();
         deck.extend([("Personal Tutor", 2), ("Street Wraith", 3), ("Island", 1)].map(|(n, k)| (n.to_string(), k, "main".to_string())));
         let hand = ["Street Wraith", "Personal Tutor", "Island", "Lotus Petal", "Lotus Petal", "Thoughtseize"].map(String::from);
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Cast };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Cast, land_looks: true };
         let lines = q.lines();
         let held = line(&[("land", "Island"), ("cast", "Street Wraith")]);
         assert!(lines.contains(&held), "{lines:?}");
@@ -1549,7 +1554,7 @@ mod tests {
         deck.retain(|d| d.0 != "Orcish Bowmasters");
         deck.push(("Orcish Bowmasters".to_string(), 12, "main".to_string()));
         let hand: Vec<String> = hand.iter().map(|c| c.to_string()).collect();
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit, land_looks: true };
         let (mut merged, mut each) = (q.scorer(&[]).drawing(false, 0), q.scorer(&[]).drawing(false, 0));
         each.prob.exhaustive = true;
         for l in q.lines().iter().take(8) {
@@ -1581,7 +1586,7 @@ mod tests {
         deck.retain(|d| d.0 != "Orcish Bowmasters");
         deck.push(("Orcish Bowmasters".to_string(), 15, "main".to_string()));
         for on_play in [true, false] {
-            let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit: Hit::Cast };
+            let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play, hit: Hit::Cast, land_looks: true };
             for l in q.lines().iter().take(4) {
                 let exact = q.scorer(&[]).drawing(false, 0).score(l, 0).p;
                 let singles = q.scorer(&[]).drawing(true, 0).score(l, 0).p;
@@ -1609,7 +1614,7 @@ mod tests {
             ("Thoughtseize", 3), ("Lion's Eye Diamond", 1), ("Lotus Petal", 2),
         ].map(|(n, k)| (n.to_string(), k, "main".to_string())).to_vec();
         let hand = ["Misty Rainforest", "Polluted Delta", "Swamp", "Doomsday", "Personal Tutor", "Ponder", "Thoughtseize"].map(String::from);
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Protected };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 2, on_play: true, hit: Hit::Protected, land_looks: true };
         // Ponder with the turn's only land, so a Petal it finds leaves nothing for Thoughtseize.
         let l = line(&[("land", "Polluted Delta"), ("crack", "Polluted Delta"), ("cast", "Ponder")]);
         let exact = q.scorer(&[]).drawing(false, 0).score(&l, 0).p;
@@ -1620,6 +1625,12 @@ mod tests {
         // What a drawn look found is told from what the turn's draw gave.
         let brainstorm = e.continuations.iter().find(|c| c.via == ["Brainstorm"] && c.used.len() == 3).expect("Brainstorm drawn and cast");
         assert!(brainstorm.drew.iter().all(|d| (d.2 == "Brainstorm") == d.3.is_none()), "{:?}", brainstorm.drew);
+        // Without land_looks, Edge of Autumn is cycled in a finish but never to dig.
+        assert!(e.continuations.iter().any(|c| c.via == ["Edge of Autumn"]));
+        let kept = Question { land_looks: false, ..q };
+        let k = kept.scorer(&[]).explain(&l, &[], 0);
+        assert!(k.p < e.p && k.continuations.iter().all(|c| c.via != ["Edge of Autumn"]));
+        assert!(k.continuations.iter().any(|c| c.finish.iter().any(|f| f.1 == "cycle Edge of Autumn")));
         // One Ritual is enough with both lands untapped, so a play that has one needs nothing else it drew.
         for c in e.continuations.iter().filter(|c| c.hit.is_some() && c.via.is_empty() && c.used.iter().any(|n| n == "Dark Ritual")) {
             assert_eq!(c.used, ["Dark Ritual"], "{:?}", c.finish);
@@ -1649,7 +1660,7 @@ mod tests {
         }
         // Asked for turn 1, a Ritual off the Ponder is short of it and certain for turn 2.
         let (catalog, deck, hand) = (build_catalog(), deck(), HAND.map(String::from));
-        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 1, on_play: true, hit: Hit::Cast };
+        let q = Question { catalog: &catalog, deck: &deck, hand: &hand, bottom: &[], cutoff: 1, on_play: true, hit: Hit::Cast, land_looks: true };
         let ponder = line(&[("land", "Underground Sea"), ("cast", "Ponder")]);
         let e = q.scorer(&[]).drawing(false, 0).explain(&ponder, &[], 0);
         let ritual = e.continuations.iter().find(|c| c.used == ["Dark Ritual"]).expect("a Ritual found");
