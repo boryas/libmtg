@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig38', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig39', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -415,11 +415,15 @@
     function packs(r) {
       const all = D.packages?.[r] || [];
       if (!all.length) return '';
-      const named = (role) => { const n = D.cards.filter((c) => c.role === role).map((c) => c.name); return n.length < 3 ? n.map(shown).join(' or ') : { 'Polluted Delta': 'a fetchland', Ponder: 'a one-mana cantrip' }[role] || `${shown(n[0])} or ${n.length - 1} like it`; };
-      const text = (roles) => [...new Set(roles)].map((x) => { const k = roles.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(named(x)); }).join(' + ');
-      const rows = all.slice(0, 15).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.roles)}</td><td class="p">${k.roles.length}</td></tr>`).join('');
+      const cards = (role) => D.cards.filter((c) => c.role === role).map((c) => c.name);
+      const named = (role) => { const n = cards(role); return n.length < 3 ? n.map(shown).join(' or ') : { 'Polluted Delta': 'a fetchland', Ponder: 'a one-mana cantrip' }[role] || `${shown(n[0])} or ${n.length - 1} like it`; };
+      const BLUE = ['Personal Tutor', 'Ponder', 'Flow State', 'Force of Will', 'Daze', 'Murktide Regent'].filter((r) => cards(r).length);
+      const BLACK = ['Underground Sea', 'Undercity Sewers', 'Swamp', 'Polluted Delta'];
+      const slot = (roles) => roles.length > 2 && roles.every((r) => BLUE.includes(r)) ? 'a blue card' : roles.length > 2 && roles.every((r) => BLACK.includes(r)) ? 'a black land' : roles.map(named).join(' or ');
+      const text = (slots) => { const said = slots.map(slot); return [...new Set(said)].map((x) => { const k = said.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(x); }).join(' + '); };
+      const rows = all.slice(0, 15).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.slots)}</td><td class="p">${k.slots.length}</td></tr>`).join('');
       const rest = all.length > 15 ? `<tr><td></td><td colspan="2" class="soft">${all.length - 15} rarer sets</td></tr>` : '';
-      return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th><th>Cards needed</th></tr>${rows}${rest}</table></div><p class="calc">A hand is sure when it holds one of these sets. A set of k cards survives a mulligan to k. Sets overlap, so the odds do not add up.</p></details>`;
+      return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th><th>Cards needed</th></tr>${rows}${rest}</table></div><p class="calc">A hand is sure when it holds one of these sets, with any one of the cards named for each place. A set of k cards survives a mulligan to k. A seven can hold several sets, so the odds do not add up.</p></details>`;
     }
     /// The line's odds by each standard, summed over its continuations, beside the mulligan's.
     function outcomes() {

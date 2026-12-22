@@ -201,34 +201,105 @@ pub fn reach(odds: &[f64; 8], from: usize, floor: usize) -> f64 {
     1.0 - (floor..from).map(|s| 1.0 - odds[s]).product::<f64>()
 }
 
-/// The minimal hands of rule `rule` that a list with `counts` can hold, each with P(a
-/// fresh seven contains it), likeliest first. Hands overlap, so the odds do not add up.
-pub fn packages(counts: &[usize; N], rule: usize) -> Vec<(Vec<usize>, f64)> {
-    fn go(need: &[(usize, usize)], counts: &[usize; N], rest: usize, left: usize, ways: f64) -> f64 {
-        let Some((&(role, k), more)) = need.split_first() else { return ways * binomial(rest, left) };
-        (k..=left.min(counts[role])).map(|j| go(more, counts, rest, left - j, ways * binomial(counts[role], j))).sum()
-    }
-    let total: usize = counts.iter().sum();
-    let mut out: Vec<(Vec<usize>, f64)> = CORES
+/// One card of a [`Package`]: any of these roles fills it.
+pub type Slot = Vec<usize>;
+/// Minimal hands that differ only in which role fills each slot: every choice of one
+/// role per slot is a minimal hand.
+pub type Package = Vec<Slot>;
+
+/// The minimal hands of rule `rule` that a list with `counts` can hold, as packages, each
+/// with P(a fresh seven contains one of its hands), likeliest first. Every minimal hand
+/// is in exactly one package; sevens can hold several, so the odds do not add up.
+pub fn packages(counts: &[usize; N], rule: usize) -> Vec<(Package, f64)> {
+    let mut packs: Vec<Package> = CORES
         .lines()
         .filter_map(|line| line.split_once(' '))
         .filter(|(r, _)| r.parse() == Ok(rule))
-        .filter_map(|(_, hand)| {
-            let hand: Vec<usize> = hand.bytes().map(|b| (b - b'a') as usize).collect();
-            let mut need: Vec<(usize, usize)> = Vec::new();
-            for &c in &hand {
-                match need.iter_mut().find(|n| n.0 == c) {
-                    Some(n) => n.1 += 1,
-                    None => need.push((c, 1)),
-                }
-            }
-            let rest = total - need.iter().map(|n| counts[n.0]).sum::<usize>();
-            let p = go(&need, counts, rest, 7, 1.0) / binomial(total, 7);
-            (p > 0.0).then_some((hand, p))
-        })
+        .map(|(_, hand)| hand.bytes().map(|b| vec![(b - b'a') as usize]).collect::<Package>())
+        .filter(|pack| (0..N).all(|c| pack.iter().filter(|s| s[0] == c).count() <= counts[c]))
         .collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Two packages alike but for one slot are one package with that slot's roles pooled.
+    loop {
+        let mut alike: HashMap<Package, Vec<usize>> = HashMap::new();
+        for (i, pack) in packs.iter().enumerate() {
+            for at in 0..pack.len() {
+                if at > 0 && pack[at] == pack[at - 1] {
+                    continue;
+                }
+                let mut rest = pack.clone();
+                rest.remove(at);
+                alike.entry(rest).or_default().push(i);
+            }
+        }
+        let Some((rest, members)) = alike.into_iter().filter(|(_, m)| m.len() > 1).max_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| b.0.cmp(&a.0))) else { break };
+        let mut pooled: Slot = Vec::new();
+        for &i in &members {
+            let mut own = packs[i].clone();
+            for slot in &rest {
+                let at = own.iter().position(|s| s == slot).expect("the shared slots");
+                own.remove(at);
+            }
+            pooled.extend(own.pop().expect("the slot that differs"));
+        }
+        pooled.sort();
+        pooled.dedup();
+        let mut merged = rest;
+        merged.push(pooled);
+        merged.sort();
+        let mut keep = members.iter();
+        let mut next = keep.next();
+        let mut at = 0;
+        packs.retain(|_| {
+            let gone = next == Some(&at);
+            if gone {
+                next = keep.next();
+            }
+            at += 1;
+            !gone
+        });
+        packs.push(merged);
+    }
+    let total: usize = counts.iter().sum();
+    let mut out: Vec<(Package, f64)> = packs.into_iter().map(|pack| {
+        let mut roles: Vec<usize> = pack.iter().flatten().copied().collect();
+        roles.sort();
+        roles.dedup();
+        let rest = total - roles.iter().map(|&c| counts[c]).sum::<usize>();
+        let p = holding(&pack, &roles, counts, &mut [0; N], rest, 7, 1.0) / binomial(total, 7);
+        (pack, p)
+    }).collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
+}
+
+/// Ways to draw `left` more cards, `rest` of them of no role in `pack`, that fill it.
+fn holding(pack: &[Slot], roles: &[usize], counts: &[usize; N], have: &mut [usize; N], rest: usize, left: usize, ways: f64) -> f64 {
+    let Some((&c, more)) = roles.split_first() else {
+        return if fills(pack, have) { ways * binomial(rest, left) } else { 0.0 };
+    };
+    let mut sum = 0.0;
+    for j in 0..=left.min(counts[c]) {
+        have[c] = j;
+        sum += holding(pack, more, counts, have, rest, left - j, ways * binomial(counts[c], j));
+    }
+    have[c] = 0;
+    sum
+}
+
+/// Can each slot take a different card of `have`?
+fn fills(pack: &[Slot], have: &mut [usize; N]) -> bool {
+    let Some((slot, more)) = pack.split_first() else { return true };
+    for &c in slot {
+        if have[c] > 0 {
+            have[c] -= 1;
+            let ok = fills(more, have);
+            have[c] += 1;
+            if ok {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn binomial(n: usize, k: usize) -> f64 {
@@ -369,6 +440,23 @@ mod tests {
                 let packs = packages(&counts, rule);
                 assert!(packs.iter().all(|(_, p)| *p <= odds[rule][7] + 1e-12));
                 assert!(packs.iter().map(|(_, p)| p).sum::<f64>() >= odds[rule][7] - 1e-12);
+                // Every hand of a package is a minimal hand, and each minimal hand is in one package.
+                let mut hands = 0;
+                for (pack, _) in &packs {
+                    let mut choice = vec![0; pack.len()];
+                    loop {
+                        let mut hand: Vec<usize> = pack.iter().zip(&choice).map(|(s, &i)| s[i]).collect();
+                        hand.sort();
+                        if (0..N).all(|c| hand.iter().filter(|&&h| h == c).count() <= counts[c]) {
+                            assert_eq!(table.get(&hand)[rule] as usize, hand.len(), "{hand:?}");
+                            hands += 1;
+                        }
+                        let Some(at) = (0..pack.len()).find(|&i| choice[i] + 1 < pack[i].len()) else { break };
+                        choice[at] += 1;
+                        choice[..at].fill(0);
+                    }
+                }
+                assert!(hands >= CORES.lines().filter(|l| l.starts_with(&format!("{rule} "))).filter(|l| { let h: Vec<usize> = l[2..].bytes().map(|b| (b - b'a') as usize).collect(); (0..N).all(|c| h.iter().filter(|&&x| x == c).count() <= counts[c]) }).count());
             }
             for (soon, late) in [(0, 1), (2, 3), (2, 0), (3, 1)] {
                 assert!((0..8).all(|s| odds[soon][s] <= odds[late][s] + 1e-12));
