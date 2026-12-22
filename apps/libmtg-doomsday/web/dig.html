@@ -75,7 +75,6 @@
     .branch.go > summary .mark, .branch.miss > summary .mark { color: var(--mull); }
     .branch > summary b { color: #9fd3a0; }
     .branch table { font-size: 0.92em; }
-    .branch tr.sub td { color: var(--soft); padding-top: 0.5rem; border-bottom: 0; }
     .branch.go, .branch.miss { border-left-color: #3a5a8a; }
     .branch.pending { border-left-style: dashed; border-left-color: #3a5a8a; padding: 0.3rem 0.6rem; }
     .branch.go > summary b, .branch.miss > summary b { color: var(--mull); }
@@ -220,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig36', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig37', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -515,22 +514,20 @@
       const where = ([t, step]) => step == null ? `the turn-${t} draw` : shown(line[step]?.card || 'that step');
       const row = (p, drew, then, tag) => `<tr><td class="p">${share(p)}</td><td>${drew}</td><td>${then}</td><td>${tag}</td></tr>`;
       const more = (rest) => rest.length ? `<tr><td class="p">${share(rest.reduce((t, c) => t + c.p, 0))}</td><td colspan="3" class="soft">${rest.length} rarer</td></tr>` : '';
-      /// A fork's hits: under what earlier draws they needed, the cards drawn here that complete them.
-      const hits = (list, st) => {
+      /// A fork's hits by the drawn cards the play cannot do without, however they were found.
+      const hits = (list) => {
         const by = new Map();
         for (const c of list) {
-          const dated = c.drew.length ? c.drew : c.used.map((n) => [st.turn, st.step, n]);
-          const before = dated.filter((d) => d[0] !== st.turn || d[1] !== st.step);
-          const key = JSON.stringify(before);
-          if (!by.has(key)) by.set(key, { before, rows: [] });
-          by.get(key).rows.push({ names: dated.filter((d) => d[0] === st.turn && d[1] === st.step).map((d) => d[2]), finish: c.finish, meets: c.meets, p: c.p });
+          const names = c.used.slice();
+          for (const v of c.via) { const i = names.indexOf(v); if (i >= 0) names.splice(i, 1); }
+          const key = JSON.stringify([names.sort(), c.meets]);
+          if (!by.has(key)) by.set(key, { names, meets: c.meets, p: 0, best: c });
+          const g = by.get(key);
+          g.p += c.p;
+          if (c.via.length < g.best.via.length || (c.via.length === g.best.via.length && c.p > g.best.p)) g.best = c;
         }
-        const sum = (g) => g.rows.reduce((t, r) => t + r.p, 0);
-        return [...by.values()].sort((a, b) => a.before.length - b.before.length || sum(b) - sum(a)).map((g) => {
-          const rows = merged(g.rows);
-          const head = g.before.length ? `<tr class="sub"><td class="p">${share(sum(g))}</td><td colspan="3">after ${g.before.map((d) => `${esc(shown(d[2]))} off ${esc(where(d))}`).join(' and ')}</td></tr>` : '';
-          return head + rows.slice(0, 12).map((r) => row(r.p, r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : g.before.length ? 'nothing more' : 'already in hand', finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
-        }).join('');
+        const rows = merged([...by.values()].map((g) => ({ names: g.names, finish: g.best.finish, meets: g.meets, p: g.p })));
+        return rows.slice(0, 12).map((r) => row(r.p, r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : 'already in hand', finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
       };
       /// The line's misses by the cards drawn that could have mattered, whenever drawn.
       const misses = (list) => {
@@ -547,7 +544,7 @@
       const group = (key, list, head, st) => {
         const total = list.reduce((t, c) => t + c.p, 0);
         const cls = st ? '' : 'miss';
-        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">${st ? 'Drew here' : 'Drew'}</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${st ? hits(list, st) : misses(list)}</table></div></details>`;
+        return `<details class="branch ${cls}" data-key="${key}" ${opened.has(key) ? 'open' : ''}><summary><span class="mark">${cls ? '✗' : '✓'}</span> <b>${share(total)}</b> ${head}</summary><div class="scroll"><table><tr><th>Odds</th><th style="text-align:left">${st ? 'Needed' : 'Drew'}</th><th style="text-align:left">Then</th><th style="text-align:left">Outcome</th></tr>${st ? hits(list, st) : misses(list)}</table></div></details>`;
       };
       const done = (st) => group(`${st.turn}-${st.step}`, why.continuations.filter((c) => c.hit && c.hit[0] === st.turn && c.hit[1] === st.step), 'Doomsday certain', st);
       const short = () => stages ? group('end', why.continuations.filter((c) => !c.hit), `short of turn ${S.turn}${S.protect ? ' protected' : ''}`) : '';

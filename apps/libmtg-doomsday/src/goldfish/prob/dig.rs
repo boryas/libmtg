@@ -86,6 +86,7 @@ pub(super) struct Ending {
     /// met, every drawn card that was told apart from a blank.
     drew: Vec<(u32, Option<usize>, String)>,
     finish: Finish,
+    via: Vec<String>,
     /// A line that ended short drew a look: it casts none it draws.
     holding: bool,
 }
@@ -97,12 +98,14 @@ pub struct Continuation {
     pub hit: Option<(u32, Option<usize>)>,
     /// By `hand_table::RULES`: Doomsday certain by turn 1, by turn 2, and each protected.
     pub meets: [bool; 4],
-    /// Drawn cards the play cannot do without (all it uses, if it can spare each).
+    /// Drawn cards the play cannot do without: with any one of them gone it fails.
     pub used: Vec<String>,
     /// `used` with the turn and step (as in [`Stage`]) each card was drawn at. For a
     /// continuation that meets nothing: every drawn card that could have mattered.
     pub drew: Vec<(u32, Option<usize>, String)>,
     pub finish: Finish,
+    /// The cards of `used` that were looks drawn and cast on the way, not part of the play.
+    pub via: Vec<String>,
     /// The line ended short of the hit holding a look it drew and did not cast.
     pub holding: bool,
     pub p: f64,
@@ -563,9 +566,9 @@ impl Scorer {
 }
 
 fn continues(all: &mut Vec<Continuation>, hit: Option<(u32, Option<usize>)>, ending: &Ending, p: f64) {
-    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.drew == ending.drew && c.finish == ending.finish && c.holding == ending.holding) {
+    match all.iter_mut().find(|c| c.hit == hit && c.meets == ending.meets && c.used == ending.used && c.drew == ending.drew && c.finish == ending.finish && c.via == ending.via && c.holding == ending.holding) {
         Some(c) => c.p += p,
-        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), drew: ending.drew.clone(), finish: ending.finish.clone(), holding: ending.holding, p }),
+        None => all.push(Continuation { hit, meets: ending.meets, used: ending.used.clone(), drew: ending.drew.clone(), finish: ending.finish.clone(), via: ending.via.clone(), holding: ending.holding, p }),
     }
 }
 
@@ -717,15 +720,17 @@ impl Prob {
         let (came, merged) = (self.came.clone(), self.merged.clone());
         // A card drawn as a blank is spare whatever it is.
         let mut spare: Vec<ObjId> = drawn.iter().copied().filter(|&id| self.is_blanked(id)).collect();
-        for &id in drawn.iter().filter(|id| !spare.contains(id)).collect::<Vec<_>>() {
-            self.leave_hand(id, Zone::Library);
-            if certain(self) {
-                spare.push(id);
-            }
-            self.to_hand(id);
-        }
         spare.iter().for_each(|&id| self.leave_hand(id, Zone::Library));
-        if !certain(self) {
+        if certain(self) {
+            for &id in drawn.iter().filter(|id| !spare.contains(id)).collect::<Vec<_>>() {
+                self.leave_hand(id, Zone::Library);
+                if certain(self) {
+                    spare.push(id);
+                } else {
+                    self.to_hand(id);
+                }
+            }
+        } else {
             spare.drain(..).for_each(|id| self.to_hand(id));
         }
         let (finish, _) = if hit {
@@ -758,7 +763,8 @@ impl Prob {
             let casts: Finish = self.cast_drawn.iter().map(|&(id, turn)| (turn, if self.facts(id).free_cycle { format!("cycle {}", self.said(id)) } else { self.said(id) })).collect();
             finish.splice(0..0, casts);
         }
-        Ending { meets, used, drew, finish, holding }
+        let via = if finish.is_empty() { Vec::new() } else { names(self, &mut cast.iter().copied()) };
+        Ending { meets, used, drew, finish, via, holding }
     }
 
     /// Ways to pay a look. On a line the lands are played by its own steps, and a Petal
@@ -1602,6 +1608,10 @@ mod tests {
         assert!(singles <= exact + 1e-12, "{singles} {exact}");
         let e = q.scorer(&[]).explain(&l, &[], 0);
         assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).chain(c.finish.iter().map(|f| &f.1)).any(|n| n.contains(INERT))));
+        // One Ritual is enough with both lands untapped, so a play that has one needs nothing else it drew.
+        for c in e.continuations.iter().filter(|c| c.hit.is_some() && c.via.is_empty() && c.used.iter().any(|n| n == "Dark Ritual")) {
+            assert_eq!(c.used, ["Dark Ritual"], "{:?}", c.finish);
+        }
     }
 
     #[test]
