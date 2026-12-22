@@ -147,6 +147,10 @@ pub struct Prob {
     /// While explaining: the step (as in `dig::Stage`) after which each drawn card in
     /// hand was first seen there, and the cards drawn as one of a merged group.
     came: HashMap<ObjId, (u32, Option<usize>)>,
+    /// The drawn look, cast on the way, that put each card in hand.
+    found: HashMap<ObjId, ObjId>,
+    /// Per [`Prob::cast_drawn`] look, [`Prob::here`] when it was cast.
+    cast_here: Vec<(u32, Option<usize>)>,
     /// Whether `came` is kept: it multiplies the positions of an explanation.
     pub(crate) dated: bool,
     merged: Vec<ObjId>,
@@ -231,6 +235,8 @@ impl Prob {
             outcomes,
             framing: None,
             came: HashMap::new(),
+            found: HashMap::new(),
+            cast_here: Vec::new(),
             dated: false,
             merged: Vec::new(),
             exhaustive: false,
@@ -483,6 +489,7 @@ impl Prob {
     fn leave_hand(&mut self, id: ObjId, zone: Zone) {
         if matches!(zone, Zone::Library) {
             self.came.remove(&id);
+            self.found.remove(&id);
             self.merged.retain(|&m| m != id);
         }
         self.state.rezone(id, zone);
@@ -641,12 +648,21 @@ impl Prob {
             let here = self.here();
             let mut k = self.key();
             k.push(SEP);
-            let mut when: Vec<[u8; 4]> = Vec::new();
+            // A card first seen where the last drawn look was cast came off that look.
+            let by = (self.cast_here.last() == Some(&here)).then(|| self.cast_drawn.last().expect("cast with a place").0);
+            let mut when: Vec<[u8; 5]> = Vec::new();
             for i in 0..self.hand.len() {
                 let id = self.hand[i];
                 if !self.opening.contains(&id) {
-                    let (turn, step) = *self.came.entry(id).or_insert(here);
-                    when.push([self.class(id), turn as u8, step.map_or(0, |s| 1 + s as u8), self.merged.contains(&id) as u8]);
+                    if !self.came.contains_key(&id) {
+                        self.came.insert(id, here);
+                        if let Some(look) = by {
+                            self.found.insert(id, look);
+                        }
+                    }
+                    let (turn, step) = self.came[&id];
+                    let look = self.found.get(&id).map_or(0, |&l| 1 + self.class(l));
+                    when.push([self.class(id), turn as u8, step.map_or(0, |s| 1 + s as u8), self.merged.contains(&id) as u8, look]);
                 }
             }
             when.sort_unstable();

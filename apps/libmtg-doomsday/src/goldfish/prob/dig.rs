@@ -84,7 +84,7 @@ pub(super) struct Ending {
     used: Vec<String>,
     /// The `used` cards with the turn and step each was drawn at; where no standard is
     /// met, every drawn card that was told apart from a blank.
-    drew: Vec<(u32, Option<usize>, String)>,
+    drew: Vec<Drawn>,
     finish: Finish,
     via: Vec<String>,
     /// A line that ended short drew a look: it casts none it draws.
@@ -102,7 +102,7 @@ pub struct Continuation {
     pub used: Vec<String>,
     /// `used` with the turn and step (as in [`Stage`]) each card was drawn at. For a
     /// continuation that meets nothing: every drawn card that could have mattered.
-    pub drew: Vec<(u32, Option<usize>, String)>,
+    pub drew: Vec<Drawn>,
     pub finish: Finish,
     /// The cards of `used` that were looks drawn and cast on the way, not part of the play.
     pub via: Vec<String>,
@@ -110,6 +110,10 @@ pub struct Continuation {
     pub holding: bool,
     pub p: f64,
 }
+
+/// A drawn card: the turn and step (as in [`Stage`]) it came at, its name, and the drawn
+/// look, cast on the way, that found it.
+pub type Drawn = (u32, Option<usize>, String, Option<String>);
 
 /// A play that needs no more luck: what is done on which turn, mana taps left out. Turn 0
 /// holds what has no turn of its own (protection kept, a discard spell fitted in).
@@ -717,7 +721,7 @@ impl Prob {
         // Drawn cards the outcome can spare are set aside, so the play shown is the
         // one that needs only the rest.
         let drawn: Vec<ObjId> = self.hand.iter().copied().filter(|id| !self.opening.contains(id)).collect();
-        let (came, merged) = (self.came.clone(), self.merged.clone());
+        let (came, merged, found) = (self.came.clone(), self.merged.clone(), self.found.clone());
         // A card drawn as a blank is spare whatever it is.
         let mut spare: Vec<ObjId> = drawn.iter().copied().filter(|&id| self.is_blanked(id)).collect();
         spare.iter().for_each(|&id| self.leave_hand(id, Zone::Library));
@@ -753,10 +757,10 @@ impl Prob {
         let cast: Vec<ObjId> = self.cast_drawn.iter().map(|c| c.0).collect();
         let used = if hit || best.is_some() { names(self, &mut drawn.iter().chain(&cast).copied().filter(|id| !spare.contains(id))) } else { Vec::new() };
         let told = |id: &ObjId| if hit || best.is_some() { !spare.contains(id) } else { !merged.contains(id) };
-        let mut drew: Vec<(u32, Option<usize>, String)> = drawn.iter().chain(&cast).filter(|id| told(id)).filter_map(|id| came.get(id).map(|&(turn, step)| (turn, step, self.said(*id)))).collect();
+        let mut drew: Vec<Drawn> = drawn.iter().chain(&cast).filter(|id| told(id)).filter_map(|id| came.get(id).map(|&(turn, step)| (turn, step, self.said(*id), found.get(id).map(|&l| self.said(l))))).collect();
         drew.sort();
         spare.iter().for_each(|&id| self.to_hand(id));
-        (self.came, self.merged) = (came, merged);
+        (self.came, self.merged, self.found) = (came, merged, found);
         let holding = !hit && drawn.iter().any(|&id| self.facts(id).look());
         let mut finish = finish;
         if !finish.is_empty() {
@@ -857,7 +861,9 @@ impl Prob {
             let f = self.facts(id).clone();
             self.option();
             self.cast_drawn.push((id, self.turn));
+            self.cast_here.push(self.here());
             let v = self.look_value(id, &f);
+            self.cast_here.pop();
             self.cast_drawn.pop();
             self.option_valued(v, None);
             best = best.max(v);
@@ -1608,6 +1614,9 @@ mod tests {
         assert!(singles <= exact + 1e-12, "{singles} {exact}");
         let e = q.scorer(&[]).explain(&l, &[], 0);
         assert!(e.continuations.iter().all(|c| !c.used.iter().chain(c.drew.iter().map(|d| &d.2)).chain(c.finish.iter().map(|f| &f.1)).any(|n| n.contains(INERT))));
+        // What a drawn look found is told from what the turn's draw gave.
+        let brainstorm = e.continuations.iter().find(|c| c.via == ["Brainstorm"] && c.used.len() == 3).expect("Brainstorm drawn and cast");
+        assert!(brainstorm.drew.iter().all(|d| (d.2 == "Brainstorm") == d.3.is_none()), "{:?}", brainstorm.drew);
         // One Ritual is enough with both lands untapped, so a play that has one needs nothing else it drew.
         for c in e.continuations.iter().filter(|c| c.hit.is_some() && c.via.is_empty() && c.used.iter().any(|n| n == "Dark Ritual")) {
             assert_eq!(c.used, ["Dark Ritual"], "{:?}", c.finish);

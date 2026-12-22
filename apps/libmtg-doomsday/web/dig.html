@@ -219,7 +219,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261221-dig39', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261221-dig40', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -528,20 +528,31 @@
       const where = ([t, step]) => step == null ? `the turn-${t} draw` : shown(line[step]?.card || 'that step');
       const row = (p, drew, then, tag) => `<tr><td class="p">${share(p)}</td><td>${drew}</td><td>${then}</td><td>${tag}</td></tr>`;
       const more = (rest) => rest.length ? `<tr><td class="p">${share(rest.reduce((t, c) => t + c.p, 0))}</td><td colspan="3" class="soft">${rest.length} rarer</td></tr>` : '';
-      /// A fork's hits by the drawn cards the play cannot do without, however they were found.
+      /// A fork's hits by the drawn cards the play cannot do without. Cards that came off a
+      /// cantrip or cycler drawn and cast on the way are shown after it and an arrow.
       const hits = (list) => {
-        const by = new Map();
+        const plain = new Map(), found = new Map();
         for (const c of list) {
-          const names = c.used.slice();
-          for (const v of c.via) { const i = names.indexOf(v); if (i >= 0) names.splice(i, 1); }
-          const key = JSON.stringify([names.sort(), c.meets]);
-          if (!by.has(key)) by.set(key, { names, meets: c.meets, p: 0, best: c });
+          const drew = c.drew.length ? c.drew.slice() : c.used.map((n) => [0, null, n, null]);
+          for (const v of c.via) { const i = drew.findIndex((d) => d[2] === v && !d[3]); if (i >= 0) drew.splice(i, 1); }
+          const own = drew.filter((d) => !d[3]).map((d) => d[2]).sort();
+          const off = c.via.map((v) => drew.filter((d) => d[3] === v).map((d) => d[2]).sort()).filter((f) => f.length).sort();
+          const [by, key] = off.length ? [found, JSON.stringify([own, off, c.meets])] : [plain, JSON.stringify([own, c.meets])];
+          if (!by.has(key)) by.set(key, { names: own, off, looks: c.via.map(() => new Set()), meets: c.meets, p: 0, best: c });
           const g = by.get(key);
           g.p += c.p;
+          if (off.length) c.via.slice().sort((a, b) => JSON.stringify(drew.filter((d) => d[3] === a).map((d) => d[2]).sort()) < JSON.stringify(drew.filter((d) => d[3] === b).map((d) => d[2]).sort()) ? -1 : 1).forEach((v, i) => g.looks[i]?.add(v));
           if (c.via.length < g.best.via.length || (c.via.length === g.best.via.length && c.p > g.best.p)) g.best = c;
         }
-        const rows = merged([...by.values()].map((g) => ({ names: g.names, finish: g.best.finish, meets: g.meets, p: g.p })));
-        return rows.slice(0, 12).map((r) => row(r.p, r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : 'already in hand', finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
+        const rows = merged([...plain.values()].map((g) => ({ names: g.names, finish: g.best.finish, meets: g.meets, p: g.p })))
+          .map((r) => ({ ...r, text: r.slots.length ? r.slots.map((set) => esc(any(set))).join(' + ') : 'already in hand' }));
+        for (const g of found.values()) {
+          const via = g.off.map((f, i) => `<span class="soft">${esc(any([...g.looks[i]]))} →</span> ${f.map((n) => esc(shown(n))).join(' + ')}`);
+          const lone = g.names.length + via.length === 1;
+          rows.push({ p: g.p, finish: g.best.finish, meets: g.meets, text: [...g.names.map((n) => esc(shown(n))), ...via.map((v) => lone ? v : `[${v}]`)].join(' + ') });
+        }
+        rows.sort((a, b) => b.p - a.p);
+        return rows.slice(0, 12).map((r) => row(r.p, r.text, finishText(r.finish), outcome(r))).join('') + more(rows.slice(12));
       };
       /// The line's misses by the cards drawn that could have mattered, whenever drawn.
       const misses = (list) => {
