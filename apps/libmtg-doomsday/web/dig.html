@@ -220,7 +220,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261222-dig46', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261224-dig47', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -250,6 +250,13 @@
     const rule = () => S.turn - 1 + (S.protect ? 2 : 0);
     const sizes = () => { const out = []; for (let s = S.hand.length - 1; s >= S.floor; s--) out.push(s); return out; };
     const mull = () => 1 - sizes().reduce((miss, s) => miss * (1 - D.odds[rule()][s]), 1);
+    // Where the mulligan stops: the chance its first sure hand has each size, and the average size of that hand.
+    const stops = () => {
+      let miss = 1;
+      const at = sizes().map((s) => { const p = miss * D.odds[rule()][s]; miss *= 1 - D.odds[rule()][s]; return [s, p]; });
+      const hit = at.reduce((t, [, p]) => t + p, 0);
+      return { at, mean: hit ? at.reduce((t, [s, p]) => t + s * p, 0) / hit : null };
+    };
 
     async function loadDeck() {
       const r = await quick.ask('dig_deck_web', ask());
@@ -380,7 +387,7 @@
         ${status()}
         <div class="verdict">
           <div><div class="soft">Dig with this line</div><div class="num">${p == null ? '…' : pct(p)}</div><div class="bar"><i style="width:${100 * (p || 0)}%; background:var(--keep)"></i></div><div class="soft">${goal}</div></div>
-          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">to a hand that is sure of it</div></div>
+          <div><div class="soft">Mulligan, stopping at ${S.floor}</div><div class="num">${m == null ? '–' : pct(m)}</div><div class="bar"><i style="width:${100 * (m || 0)}%; background:var(--mull)"></i></div><div class="soft">to a hand that is sure of it${m ? `, ${stops().mean.toFixed(1)} cards on average` : ''}</div></div>
         </div>
         ${p != null ? outcomes() : ''}
         ${now?.error ? `<p class="err">${esc(now.error)}</p>` : ''}
@@ -447,7 +454,7 @@
       const size = `<p class="calc">This line: ${now?.positions ? `${big(now.positions)} positions, ` : ''}${big(why.continuations.length)} different endings${why.coarse ? ' counted before the breakdown stopped' : ''}.</p>`;
       const sum = why.stages.length > 1 ? `<p class="calc">This line is the sum of its ✓ branches below: ${why.stages.map((st) => share(st.p)).join(' + ')}.</p>` : '';
       const product = !ladder.length ? '' : ladder.length === 1 ? `<p class="calc">Mulligan: a fresh ${ladder[0]} is sure <b>${pct(hit[0])}</b> of the time.</p>`
-        : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>.</p>`;
+        : `<p class="calc">Mulligan: ${ladder.map((k, i) => `a fresh ${k} is sure ${pct(hit[i])}${i ? '' : ' of the time'}`).join(', ')}. All ${ladder.length} miss ${hit.map((h) => pct(1 - h)).join(' × ')} = ${pct(none)} of the time, so one hits <b>${pct(1 - none)}</b>. The sure hand has ${stops().at.map(([k, q], i) => `${k} cards ${pct(q)}${i ? '' : ' of the time'}`).join(', ')}.</p>`;
       return `<div class="scroll"><table class="by"><tr><th>Doomsday certain by</th><th>This line</th><th>Mulligan to ${S.floor}</th></tr>${rows}</table></div>
         ${size}${sum}${product}${packs(asked)}
         ${H.outs.length ? '<p class="calc">One card short: only finishes that need a single card are counted, and one cantrip or cycler drawn on the way is cast when one card could still finish.</p>' : '<p class="calc">More than one card short: every finish of up to three cards is counted, and cantrips or cyclers drawn on the way are not cast.</p>'}
