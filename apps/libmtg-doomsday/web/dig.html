@@ -220,7 +220,7 @@
     // `quick` answers questions, `scorer` scores the line being edited, and `pool` scores
     // the suggestions. A worker still busy with a question that no longer matters is replaced.
     class Helper {
-      start() { this.w = new Worker('dig-worker.js?v=20261224-dig47', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
+      start() { this.w = new Worker('dig-worker.js?v=20261224-dig48', { type: 'module' }); this.waiting = new Map(); this.n = 0; this.w.onmessage = ({ data }) => { const f = this.waiting.get(data.id); this.waiting.delete(data.id); f?.(data.result); }; this.w.onerror = (e) => { $('handnote').textContent = 'The calculator did not load: ' + (e.message || 'unknown error'); }; }
       ask(fn, ask) { if (!this.w) this.start(); return new Promise((r) => { const id = ++this.n; this.waiting.set(id, r); this.w.postMessage({ id, fn, ask }); }); }
       drop() { if (this.w && this.waiting.size) { this.w.terminate(); this.w = null; } }
     }
@@ -433,9 +433,13 @@
       const ORDER = ['Doomsday', 'Personal Tutor', 'Dark Ritual', 'Cabal Ritual', "Lion's Eye Diamond", 'Lotus Petal', 'Underground Sea', 'Undercity Sewers', 'Island', 'Swamp', 'Cavern of Souls', 'Polluted Delta', 'Ponder', 'Flow State', 'Street Wraith', 'Edge of Autumn', 'Thoughtseize', 'Daze', 'Force of Will'];
       const rank = (roles) => slot(roles) === 'a blue card' ? ORDER.length : Math.min(...roles.map((r) => ORDER.indexOf(r)).filter((i) => i >= 0), ORDER.length);
       const text = (slots) => { const said = slots.slice().sort((a, b) => rank(a) - rank(b)).map(slot); return [...new Set(said)].map((x) => { const k = said.filter((y) => y === x).length; return (k > 1 ? `${k} × ` : '') + esc(x); }).join(' + '); };
-      const rows = all.slice(0, 15).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.slots)}</td><td class="p">${k.slots.length}</td></tr>`).join('');
-      const rest = all.length > 15 ? `<tr><td></td><td colspan="2" class="soft">${all.length - 15} rarer sets</td></tr>` : '';
-      return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th><th>Cards needed</th></tr>${rows}${rest}</table></div><p class="calc">A hand is sure when it holds one of these sets, with any one of the cards named for each place. A set of k cards survives a mulligan to k. A seven can hold several sets, so the odds do not add up.</p></details>`;
+      const TOP = 5;
+      const rows = [...new Set(all.map((k) => k.slots.length))].sort((a, b) => a - b).map((n) => {
+        const sets = all.filter((k) => k.slots.length === n);
+        const rest = sets.length > TOP ? `<tr><td></td><td class="soft">${sets.length - TOP} rarer sets of ${n}</td></tr>` : '';
+        return `<tr><th colspan="2" style="text-align:left">${n} cards: a hand of ${n}${n < 7 ? ' or more' : ''} can hold one</th></tr>` + sets.slice(0, TOP).map((k) => `<tr><td class="p">${pct(k.p)}</td><td>${text(k.slots)}</td></tr>`).join('') + rest;
+      }).join('');
+      return `<details class="branch go" data-key="packs" ${opened.has('packs') ? 'open' : ''}><summary><span class="mark">?</span> What counts as sure for “${STANDARDS.find(([x]) => x === r)[1]}”: ${all.length} sets of cards</summary><div class="scroll"><table><tr><th>A seven has it</th><th style="text-align:left">Cards</th></tr>${rows}</table></div><p class="calc">A hand is sure when it holds one of these sets, with any one of the cards named for each place. The likeliest sets of each size are shown. A seven can hold several sets, so the odds do not add up.</p></details>`;
     }
     /// The line's odds by each standard, summed over its continuations, beside the mulligan's.
     function outcomes() {
